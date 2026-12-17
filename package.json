@@ -1,9 +1,13 @@
 {
   "name": "chess-engine-pwa",
-  "version": "1.0.0",
+  "version": "5.0.0",
   "private": true,
-  "type": "module",
+  "description": "Chess Studio PWA — 12-level server Stockfish AI, coach, game review, puzzles, lessons",
   "scripts": {
-    "test": "node tests/chess-rules.test.js && node tests/worker.test.js"
+    "test": "node tests/rules.test.js && node tests/content.test.js",
+    "build": "node tools/build-pwa.js --dir=.",
+    "zip": "node tools/build-pwa.js --dir=. --zip=dist/chess-studio-pwa.zip",
+    "serve": "python3 -m http.server 8080",
+    "e2e": "node tests/e2e.js --app=http://127.0.0.1:8080/"
   }
 }

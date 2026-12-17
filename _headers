@@ -1,15 +1,15 @@
+# Cloudflare Pages / Workers static assets headers (GitHub Pages ignores this file).
 /*
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
 
-/sw.js
-  Cache-Control: no-cache, no-store, must-revalidate
-
+/
+  Cache-Control: no-cache
 /index.html
   Cache-Control: no-cache
-
-/engine.js
-  Cache-Control: public, max-age=3600
-
-/engine-worker.js
-  Cache-Control: public, max-age=3600
+/sw.js
+  Cache-Control: no-cache
+/manifest.webmanifest
+  Content-Type: application/manifest+json
+  Cache-Control: no-cache

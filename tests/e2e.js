@@ -1,0 +1,233 @@
+#!/usr/bin/env node
+/*
+ * End-to-end check of the PWA against a running engine server, in Chromium (Playwright).
+ *
+ *   node tests/e2e.js --app=http://127.0.0.1:8080/ --engine=http://localhost:8000/ [--shots=dir] [--scale=1]
+ *
+ * Plays a short game vs L1 (coach on), takes a hint, resigns, runs the server game review,
+ * turns on engine lines, solves a puzzle, opens a lesson, checks records and settings,
+ * then reloads offline to check the service-worker cache. Fails on any page error.
+ */
+'use strict';
+const { chromium } = require('playwright');
+const fs = require('fs');
+const path = require('path');
+
+const args = Object.fromEntries(process.argv.slice(2).map((a) => {
+  const m = a.match(/^--([^=]+)(?:=(.*))?$/);
+  return m ? [m[1], m[2] === undefined ? true : m[2]] : [a, true];
+}));
+const APP = args.app || 'http://127.0.0.1:8080/';
+const ENGINE = args.engine || 'http://localhost:8000/';
+const SHOTS = args.shots || null;
+const SCALE = Number(args.scale || 1);
+if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
+
+let passed = 0, failed = 0;
+const errors = [];
+function ok(cond, msg) {
+  if (cond) { passed++; console.log('  ✓ ' + msg); } else { failed++; console.log('  ✗ ' + msg); }
+}
+async function shot(page, name) {
+  if (!SHOTS) return;
+  await page.waitForTimeout(350);
+  await page.screenshot({ path: path.join(SHOTS, name + '.png') });
+}
+
+async function clickSq(page, sq) {
+  await page.locator(`#main .cb-sq[data-sq="${sq}"]`).click();
+}
+async function playUci(page, uci) {
+  await clickSq(page, uci.slice(0, 2));
+  await clickSq(page, uci.slice(2, 4));
+  if (uci.length > 4) {
+    const order = { q: 0, n: 1, r: 2, b: 3 };
+    const btn = page.locator('#main .cb-promo-btn').nth(order[uci[4]]);
+    if (await btn.isVisible().catch(() => false)) await btn.click();
+  }
+}
+async function closeSheet(page) {
+  await page.locator('#sheet-close').click();
+  await page.waitForFunction(() => document.getElementById('sheet-layer').hidden, null, { timeout: 3000 });
+}
+
+(async () => {
+  const browser = await chromium.launch();
+  const context = await browser.newContext({ viewport: { width: 1180, height: 820 }, deviceScaleFactor: SCALE, hasTouch: false });
+  await context.addInitScript((endpoint) => {
+    if (!localStorage.getItem('cs5.settings')) localStorage.setItem('cs5.settings', JSON.stringify({ endpoint }));
+  }, ENGINE);
+  const page = await context.newPage();
+  page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
+
+  console.log('boot');
+  await page.goto(APP);
+  await page.waitForSelector('#tabs .tab');
+  ok((await page.locator('#tabs .tab').count()) === 5, 'five tabs');
+  await page.waitForFunction(() => document.querySelector('#net').dataset.state === 'online', null, { timeout: 30000 });
+  ok(true, 'server status chip is online');
+
+  console.log('new game vs L1');
+  await page.waitForSelector('#sheet-layer.open .level-card');
+  await shot(page, '01-new-game');
+  await page.locator('.level-card', { hasText: '입문' }).click();
+  await page.locator('.seg-btn', { hasText: '백' }).click();
+  await page.locator('#sheet-actions .btn', { hasText: '대국 시작' }).click();
+  await page.waitForFunction(() => document.getElementById('sheet-layer').hidden);
+  await playUci(page, 'e2e4');
+  for (let i = 0; i < 7; i++) {
+    await page.waitForFunction(() => CS.Play.g && (CS.Play.g.over || (!CS.Play.thinking && CS.Play.isUserTurn())), null, { timeout: 40000 });
+    if (await page.evaluate(() => CS.Play.g.over)) break;
+    const uci = await page.evaluate((k) => {
+      const pref = ['g1f3', 'f1c4', 'b1c3', 'e1g1', 'd2d3', 'c1e3', 'd1e2', 'a2a3', 'h2h3'];
+      const legal = CS.Play.pos.moves().map((m) => CS.R.moveToUci(m));
+      return pref.find((u) => legal.includes(u)) || legal[k % legal.length];
+    }, i);
+    await playUci(page, uci);
+  }
+  await page.waitForFunction(() => CS.Play.g.over || (!CS.Play.thinking && CS.Play.isUserTurn()), null, { timeout: 40000 });
+  const g = await page.evaluate(() => ({ n: CS.Play.g.ucis.length, coach: Object.keys(CS.Play.g.coach).length, evals: Object.keys(CS.Play.g.evals).length }));
+  ok(g.n >= 10, `game has ${g.n} plies`);
+  ok(g.coach >= 3, `coach graded ${g.coach} of my moves`);
+  ok(await page.locator('#main .coach-card .badge').isVisible(), 'coach card shows a move badge');
+  ok((await page.locator('#main .movelist .mv').count()) === g.n, 'move list matches the game');
+  await shot(page, '02-play');
+
+  console.log('hint');
+  await page.locator('#main [data-act="hint"]').click();
+  await page.waitForFunction(() => document.querySelectorAll('#main .cb-arrows line').length > 0, null, { timeout: 20000 });
+  ok(true, 'hint arrow drawn');
+
+  console.log('resign and review');
+  await page.locator('#main [data-act="resign"]').click();
+  await page.locator('#sheet-actions .btn', { hasText: '기권' }).click();
+  await page.waitForSelector('#sheet-layer.open .result-score');
+  await shot(page, '03-result');
+  await page.locator('#sheet-actions .btn', { hasText: '게임 리뷰' }).click();
+  await page.waitForSelector('#main .view.analysis');
+  const t0 = Date.now();
+  await page.waitForFunction(() => /%/.test((document.querySelector('#main .acc-val') || {}).textContent || ''), null, { timeout: 90000 });
+  ok(true, `review finished in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+  const acc = await page.locator('#main .acc-val').allTextContents();
+  ok(acc.length === 2, 'accuracy for both sides: ' + acc.join(' / '));
+  ok(await page.locator('#main .eval-graph').isVisible(), 'eval graph shown');
+  await page.keyboard.press('End');
+  await shot(page, '04-review');
+
+  console.log('engine lines');
+  await page.locator('#main .engine-card .switch').click();
+  await page.waitForSelector('#main .engine-card .line', { timeout: 20000 });
+  ok((await page.locator('#main .engine-card .line').count()) >= 1, 'engine lines shown');
+  await page.keyboard.press('Home');
+  await page.waitForFunction(() => document.querySelectorAll('#main .engine-card .line').length > 0, null, { timeout: 20000 });
+  await shot(page, '05-analysis');
+
+  console.log('puzzle');
+  await page.locator('.tab[data-view="puzzles"]').click();
+  await page.waitForSelector('#main .tile');
+  await shot(page, '06-puzzles');
+  await page.locator('#main .tile').first().click();
+  const pz = await page.evaluate(() => CS.Puzzles.cur.pz);
+  await page.locator('#main [data-act="hint"]').click();
+  ok(await page.locator(`#main .cb-sq.hl[data-sq="${pz.solution[0].slice(0, 2)}"]`).count() === 1, 'hint highlights the piece to move');
+  for (let i = 0; i < pz.solution.length; i += 2) {
+    await page.waitForFunction(() => CS.Puzzles.cur.state === 'play' || CS.Puzzles.cur.state === 'solved');
+    await playUci(page, pz.solution[i]);
+  }
+  await page.waitForFunction(() => CS.Puzzles.cur.state === 'solved', null, { timeout: 5000 });
+  ok(true, `puzzle "${pz.title}" solved`);
+  await shot(page, '07-puzzle-solved');
+
+  console.log('wrong move is rejected');
+  await page.locator('#main .btn', { hasText: '다음 퍼즐' }).click();
+  const pz2 = await page.evaluate(() => CS.Puzzles.cur.pz);
+  const wrong = await page.evaluate(() => {
+    const c = CS.Puzzles.cur;
+    return c.pos.moves().map((m) => CS.R.moveToUci(m)).find((u) => u !== c.pz.solution[0] && (() => { const t = c.pos.clone(); t.play(t.parseUci(u)); return t.status().reason !== 'checkmate'; })());
+  });
+  await playUci(page, wrong);
+  await page.waitForFunction(() => CS.Puzzles.cur.state === 'play' && CS.Puzzles.cur.mistakes === 1, null, { timeout: 4000 });
+  ok(await page.evaluate((fen) => CS.Puzzles.cur.pos.fen() === new CS.R.Position(fen).fen(), pz2.fen), 'wrong move taken back');
+
+  console.log('learn');
+  await page.locator('.tab[data-view="learn"]').click();
+  await page.locator('#main .chip', { hasText: '체크메이트' }).click();
+  await shot(page, '08-learn');
+  await page.locator('#main .tile').nth(1).click();
+  await page.waitForSelector('#sheet-layer.open .lesson-board .cb-piece');
+  await page.locator('#sheet-body .btn', { hasText: '⏭' }).click().catch(() => {});
+  await shot(page, '09-lesson');
+  await closeSheet(page);
+
+  console.log('records');
+  await page.locator('.tab[data-view="records"]').click();
+  ok((await page.locator('#main .rec').count()) === 1, 'one finished game recorded');
+  ok(/정확도 \d/.test(await page.locator('#main .rec').first().textContent()), 'record shows review accuracy');
+  await shot(page, '10-records');
+
+  console.log('settings');
+  await page.locator('#btn-settings').click();
+  await page.locator('#sheet-body .btn', { hasText: '연결 테스트' }).click();
+  await page.waitForFunction(() => /연결 성공/.test(document.querySelector('.test-out').textContent), null, { timeout: 30000 });
+  ok(true, 'connection test passes');
+  await shot(page, '11-settings');
+  await closeSheet(page);
+
+  console.log('timed game clock');
+  await page.locator('.tab[data-view="play"]').click();
+  await page.locator('#main [data-act="new"]').click();
+  await page.locator('#sheet-layer.open .level-card', { hasText: '중급' }).click();
+  await page.locator('#sheet-body select').selectOption('3+2');
+  await page.locator('#sheet-actions .btn', { hasText: '대국 시작' }).click();
+  await page.waitForFunction(() => document.getElementById('sheet-layer').hidden);
+  await page.waitForFunction(() => !CS.Play.thinking && CS.Play.isUserTurn(), null, { timeout: 40000 });
+  const c1 = await page.locator('#main .player.bottom .clock').textContent();
+  await page.waitForTimeout(1300);
+  const c2 = await page.locator('#main .player.bottom .clock').textContent();
+  ok(c1 !== c2, `my clock runs (${c1} → ${c2})`);
+  await playUci(page, await page.evaluate(() => CS.R.moveToUci(CS.Play.pos.moves()[0])));
+  await page.waitForFunction(() => !CS.Play.thinking && CS.Play.isUserTurn(), null, { timeout: 40000 });
+  ok((await page.evaluate(() => CS.Play.g.clock.w)) <= 182000, 'increment applied after my move');
+  await shot(page, '12-timed');
+
+  console.log('phone layout + dark theme');
+  const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: SCALE, isMobile: true, hasTouch: true });
+  await phone.addInitScript((endpoint) => {
+    if (!localStorage.getItem('cs5.settings')) localStorage.setItem('cs5.settings', JSON.stringify({ endpoint, theme: 'dark' }));
+  }, ENGINE);
+  const pp = await phone.newPage();
+  pp.on('pageerror', (e) => errors.push('phone pageerror: ' + e.message));
+  await pp.goto(APP + '#/puzzles');
+  await pp.waitForSelector('#main .tile');
+  await shot(pp, '13-phone-puzzles-dark');
+  await pp.goto(APP + '#/play');
+  await pp.waitForSelector('#sheet-layer.open .level-card');
+  await pp.locator('#sheet-actions .btn', { hasText: '대국 시작' }).click();
+  await pp.waitForFunction(() => document.getElementById('sheet-layer').hidden);
+  const box = await pp.locator('#main .board-holder').boundingBox();
+  ok(box && box.x >= 0 && box.x + box.width <= 390 && box.width > 300, `phone board fits (${box && Math.round(box.width)}px)`);
+  await pp.locator('#main .cb-sq[data-sq="d2"]').tap();
+  await pp.locator('#main .cb-sq[data-sq="d4"]').tap();
+  await pp.waitForFunction(() => CS.Play.g.ucis.length >= 2, null, { timeout: 40000 });
+  ok(true, 'tap-to-move works on touch');
+  await shot(pp, '14-phone-play-dark');
+  await phone.close();
+
+  console.log('offline reload');
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.reload();
+  await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 10000 });
+  await context.setOffline(true);
+  await page.goto(APP + '#/puzzles');
+  await page.waitForSelector('#main .tile', { timeout: 10000 });
+  ok(true, 'app opens offline from the service-worker cache');
+  await context.setOffline(false);
+
+  await browser.close();
+  for (const e of errors) console.log('  ! ' + e);
+  const realErrors = errors.filter((e) => !/net::ERR_INTERNET_DISCONNECTED|Failed to fetch|ERR_FAILED/.test(e));
+  ok(realErrors.length === 0, 'no page errors');
+  console.log(`\ne2e: ${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); for (const x of errors) console.log('  ! ' + x); process.exit(1); });

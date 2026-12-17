@@ -1,12 +1,9 @@
-name = "chess-engine-pwa"
-main = "worker.js"
-compatibility_date = "2026-12-17"
-workers_dev = true
+# Optional: deploy this folder as a static site on Cloudflare Workers
+# (Workers & Pages > Create > Import a repository, or `npx wrangler deploy`).
+# GitHub Pages does not need this file.
+name = "chess-studio"
+compatibility_date = "2026-12-01"
 
 [assets]
-directory = "./public"
-binding = "ASSETS"
-run_worker_first = ["/api/*"]
-
-[vars]
-RENDER_ENGINE_URL = "https://chess-engine-pqfb.onrender.com"
+directory = "."
+not_found_handling = "single-page-application"

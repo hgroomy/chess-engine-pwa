@@ -1,19 +1,27 @@
 {
-  "id": "/",
-  "name": "Chess Engine Lab",
-  "short_name": "Chess Lab",
-  "description": "Render 서버에서 분석하는 체스 PWA",
-  "lang": "ko-KR",
-  "start_url": "/",
-  "scope": "/",
+  "id": "./",
+  "name": "체스 스튜디오",
+  "short_name": "체스 스튜디오",
+  "description": "입문(400)부터 Stockfish 최강(약 3500)까지 12단계 AI, 게임 리뷰, 분석판, 퍼즐, 체스 배우기. AI 계산은 모두 서버에서 합니다.",
+  "lang": "ko",
+  "dir": "ltr",
+  "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#0b1020",
-  "theme_color": "#0b1020",
+  "background_color": "#f4f1ea",
+  "theme_color": "#f4f1ea",
   "categories": ["games", "education"],
   "icons": [
-    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
-    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ],
+  "shortcuts": [
+    { "name": "AI 대국", "url": "./#/play", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] },
+    { "name": "분석판", "url": "./#/analysis", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] },
+    { "name": "퍼즐", "url": "./#/puzzles", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] },
+    { "name": "배우기", "url": "./#/learn", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] }
   ]
 }

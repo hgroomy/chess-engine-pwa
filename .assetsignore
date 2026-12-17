@@ -1,0 +1,11 @@
+.git
+.github
+.gitignore
+node_modules
+dist
+tests
+tools
+README.md
+wrangler.toml
+package.json
+*.zip
