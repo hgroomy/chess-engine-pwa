@@ -301,6 +301,7 @@
   // Records
   // ==================================================================
   const Records = {
+    filter: 'all',
     mount(main) {
       this.main = main;
       this.render();
@@ -309,19 +310,30 @@
     render() {
       const main = this.main;
       main.innerHTML = '';
-      const recs = CS.records.all();
+      const all = CS.records.all();
+      const modeOf = (r) => r.mode || 'ai';
+      const recs = this.filter === 'all' ? all : all.filter((r) => modeOf(r) === this.filter);
       const wrap = h('section', { class: 'view list-view' }, h('div', { class: 'page-head' }, h('h1', { text: '기록' })));
       const g = CS.Play.g;
       if (g && !g.over) {
-        const lv = CS.levelById(g.level);
+        const what = g.mode === 'local' ? `2인 대국 · ${g.names.w} vs ${g.names.b}` : `${CS.levelById(g.level).label}(${CS.levelById(g.level).elo})와 대국`;
         wrap.appendChild(h('div', { class: 'card row between' },
-          h('div', {}, h('strong', { text: '진행 중인 대국' }), h('div', { class: 'small muted', text: `${lv.label}(${lv.elo})와 대국 · ${g.sans.length}수` })),
+          h('div', {}, h('strong', { text: '진행 중인 대국' }), h('div', { class: 'small muted', text: `${what} · ${g.sans.length}수` })),
           h('button', { type: 'button', class: 'btn primary small', onclick: () => CS.go('play') }, '이어서 두기')));
       }
-      // stats
+      if (all.some((r) => modeOf(r) !== 'ai')) {
+        const chips = h('div', { class: 'chips' });
+        for (const [id, label] of [['all', '전체'], ['ai', 'AI'], ['online', '온라인'], ['local', '2인']]) {
+          const n = id === 'all' ? all.length : all.filter((r) => modeOf(r) === id).length;
+          chips.appendChild(h('button', { type: 'button', class: 'chip' + (this.filter === id ? ' active' : ''), onclick: () => { this.filter = id; this.render(); } }, `${label} ${n}`));
+        }
+        wrap.appendChild(chips);
+      }
+      // stats (games with a "me": AI and online)
+      const mine = recs.filter((r) => r.outcome === 'win' || r.outcome === 'draw' || r.outcome === 'loss');
       const total = recs.length;
-      const w = recs.filter((r) => r.outcome === 'win').length, d = recs.filter((r) => r.outcome === 'draw').length, l = total - w - d;
-      const best = recs.filter((r) => r.outcome === 'win').reduce((m, r) => Math.max(m, r.level), 0);
+      const w = mine.filter((r) => r.outcome === 'win').length, d = mine.filter((r) => r.outcome === 'draw').length, l = mine.length - w - d;
+      const best = recs.filter((r) => modeOf(r) === 'ai' && r.outcome === 'win').reduce((m, r) => Math.max(m, r.level || 0), 0);
       wrap.appendChild(h('div', { class: 'stats' },
         h('div', { class: 'stat' }, h('div', { class: 'stat-val', text: String(total) }), h('div', { class: 'stat-label', text: '대국' })),
         h('div', { class: 'stat' }, h('div', { class: 'stat-val win', text: String(w) }), h('div', { class: 'stat-label', text: '승' })),
@@ -332,7 +344,7 @@
         const table = h('table', { class: 'level-table' }, h('thead', {}, h('tr', {}, h('th', { text: '단계' }), h('th', { text: '승' }), h('th', { text: '무' }), h('th', { text: '패' }))));
         const tb = h('tbody');
         for (const lv of CS.LEVELS) {
-          const rs = recs.filter((r) => r.level === lv.id);
+          const rs = recs.filter((r) => modeOf(r) === 'ai' && r.level === lv.id);
           if (!rs.length) continue;
           tb.appendChild(h('tr', {}, h('td', { text: `L${lv.id} ${lv.label}` }),
             h('td', { text: String(rs.filter((r) => r.outcome === 'win').length) }),
@@ -340,19 +352,22 @@
             h('td', { text: String(rs.filter((r) => r.outcome === 'loss').length) })));
         }
         table.appendChild(tb);
-        wrap.appendChild(h('div', { class: 'card' }, h('h2', { text: '단계별 전적' }), table));
+        if (tb.children.length) wrap.appendChild(h('div', { class: 'card' }, h('h2', { text: '단계별 전적 (AI)' }), table));
       }
       const list = h('div', { class: 'rec-list' });
-      if (!total) list.appendChild(h('p', { class: 'muted', text: '아직 끝난 대국이 없습니다. 대국 탭에서 AI와 첫 게임을 두어 보세요!' }));
+      if (!total) list.appendChild(h('p', { class: 'muted', text: this.filter === 'all' ? '아직 끝난 대국이 없습니다. 대국 탭에서 AI와 첫 게임을 두어 보세요!' : '이 종류의 대국 기록이 없습니다.' }));
       for (const r of recs) {
-        const lv = CS.levelById(r.level);
-        const acc = r.reviewAcc ? r.reviewAcc[r.userColor] : r.coachAcc;
+        const info = CS.recordInfo(r);
+        const acc = r.mode === 'local' ? null : r.reviewAcc ? r.reviewAcc[r.userColor] : r.coachAcc;
+        const meta = [CS.fmtDate(r.date), CS.REASON_TEXT[r.reason] || r.reason, `${Math.ceil(r.sans.length / 2)}수`];
+        if (info.extra) meta.push(info.extra);
+        if (acc !== null && acc !== undefined) meta.push('정확도 ' + acc + '%');
         list.appendChild(h('div', { class: 'card rec' },
           h('div', { class: 'rec-main' },
-            h('span', { class: 'res ' + r.outcome, text: r.outcome === 'win' ? '승' : r.outcome === 'loss' ? '패' : '무' }),
+            h('span', { class: 'res ' + info.badge[0], text: info.badge[1] }),
             h('div', {},
-              h('div', { class: 'rec-title', text: `${lv.label} (${lv.elo}) · 나는 ${r.userColor === 'w' ? '백' : '흑'}` }),
-              h('div', { class: 'small muted', text: `${CS.fmtDate(r.date)} · ${CS.REASON_TEXT[r.reason] || r.reason} · ${Math.ceil(r.sans.length / 2)}수${acc !== null && acc !== undefined ? ' · 정확도 ' + acc + '%' : ''}` }))),
+              h('div', { class: 'rec-title', text: info.title }),
+              h('div', { class: 'small muted', text: meta.join(' · ') }))),
           h('div', { class: 'rec-actions' },
             h('button', { type: 'button', class: 'btn small primary', onclick: () => CS.openReview(r.id) }, '리뷰'),
             h('button', { type: 'button', class: 'btn small', onclick: async () => { const res = await CS.shareOrCopy('체스 기보', CS.pgnFor(r)); if (res === 'copied') toast('PGN을 복사했습니다.'); } }, 'PGN'),
@@ -377,11 +392,28 @@
     const endpoint = h('input', { class: 'input mono', type: 'url', value: s.endpoint, autocomplete: 'off', spellcheck: 'false' });
     const apiKey = h('input', { class: 'input mono', type: 'password', value: s.apiKey, placeholder: '비워 두어도 됩니다', autocomplete: 'off' });
     const testOut = h('div', { class: 'small test-out' });
+    const online = h('input', { class: 'input mono', type: 'url', value: s.onlineEndpoint || '', placeholder: CS.Online ? CS.Online.defaultEndpoint() : '', autocomplete: 'off', spellcheck: 'false' });
+    const onlineOut = h('div', { class: 'small test-out' });
     const applyServer = () => {
       s.endpoint = endpoint.value.trim() || CS.DEFAULTS.endpoint;
       s.apiKey = apiKey.value.trim();
+      s.onlineEndpoint = online.value.trim();
       CS.saveSettings();
       CS.engine.configure({ endpoint: s.endpoint, apiKey: s.apiKey });
+    };
+    const testOnline = async () => {
+      applyServer();
+      onlineOut.className = 'small test-out';
+      onlineOut.textContent = '연결 중…';
+      try {
+        const r = await CS.Online.ping();
+        onlineOut.className = 'small test-out ok';
+        onlineOut.textContent = `✓ 연결 성공 · chess-online ${r.version}${r.region ? ' · ' + r.region : ''} · DB ${r.db ? '정상' : '오류'} · ${r.ms}ms`;
+        if (!r.db) onlineOut.className = 'small test-out bad';
+      } catch (e) {
+        onlineOut.className = 'small test-out bad';
+        onlineOut.textContent = '✗ ' + e.message;
+      }
     };
     const test = async () => {
       applyServer();
@@ -389,7 +421,7 @@
       testOut.textContent = '연결 중… (서버 엔진을 깨우는 중일 수 있습니다)';
       const t0 = Date.now();
       try {
-        const info = await CS.warm(true);
+        const info = await CS.warm(true, true);
         const ms = Date.now() - t0;
         testOut.className = 'small test-out ok';
         testOut.textContent = `✓ 연결 성공 · ${info.engineName || info.engine} · API ${info.version} · ${ms}ms` + (info.engineReady === false ? ` · 엔진 오류: ${info.engineError}` : '');
@@ -412,6 +444,13 @@
         h('button', { type: 'button', class: 'btn primary small', onclick: test }, '연결 테스트'),
         h('button', { type: 'button', class: 'btn small', onclick: () => { endpoint.value = CS.DEFAULTS.endpoint; apiKey.value = ''; applyServer(); toast('기본 서버로 되돌렸습니다.'); } }, '기본값')),
       testOut,
+      h('h3', { text: '온라인 대국 서버' }),
+      h('p', { class: 'small muted', text: '매칭·친구 방은 이 주소의 서버(Supabase Edge Function chess-online)가 처리합니다. 비워 두면 기본 서버를 씁니다.' }),
+      h('label', { class: 'field' }, h('span', { class: 'field-label', text: '온라인 서버 주소' }), online),
+      h('div', { class: 'row gap' },
+        h('button', { type: 'button', class: 'btn primary small', onclick: testOnline }, '온라인 연결 테스트'),
+        h('button', { type: 'button', class: 'btn small', onclick: () => { online.value = ''; applyServer(); toast('기본 온라인 서버로 되돌렸습니다.'); } }, '기본값')),
+      onlineOut,
       h('h3', { text: '화면' }),
       select('theme', '테마', [['auto', '시스템 설정 따르기'], ['light', '라이트'], ['dark', '다크']], () => CS.applyTheme()),
       select('boardTheme', '보드 색상', [['green', '그린'], ['brown', '브라운 (나무)'], ['blue', '블루'], ['gray', '그레이']], () => CS.applyTheme()),
@@ -429,7 +468,7 @@
           type: 'button', class: 'btn small danger-text', onclick: async () => {
             closeSheet();
             await new Promise((r) => setTimeout(r, 260));
-            if (await confirmSheet('모든 데이터 초기화', '설정·대국 기록·퍼즐 진행도·진행 중인 대국을 모두 지웁니다.', '초기화', 'danger')) {
+            if (await confirmSheet('모든 데이터 초기화', '설정·대국 기록·퍼즐 진행도·진행 중인 대국을 모두 지웁니다. 온라인 계정(이름·레이팅)은 유지됩니다.', '초기화', 'danger')) {
               for (const k of ['cs5.settings', 'cs5.records', 'cs5.puzzles', 'cs5.game', 'cs5.analysis', 'cs5.view']) store.del(k);
               location.reload();
             }

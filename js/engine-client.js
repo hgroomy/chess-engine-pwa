@@ -12,8 +12,9 @@
     constructor(message, code, status) {
       super(message);
       this.name = 'EngineError';
-      this.code = code || 'error';      // offline | timeout | aborted | http | server | config
+      this.code = code || 'error';      // offline | timeout | aborted | http | server | busy | config
       this.status = status || 0;
+      this.retryAfterMs = 0;
     }
   }
 
@@ -51,7 +52,9 @@
 
     _headers(json) {
       const h = {};
-      if (json) h['Content-Type'] = 'application/json';
+      // A plain-text body keeps the request "simple": no CORS preflight round trip before each
+      // search. The server reads the body as JSON whatever its content type.
+      if (json) h['Content-Type'] = 'text/plain;charset=UTF-8';
       if (this.apiKey) {
         h.apikey = this.apiKey;
         // JWT-style keys may also be required as a bearer token by the Supabase gateway.
@@ -81,8 +84,16 @@
         const text = await res.text();
         try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
         this.lastLatency = Date.now() - t0;
+        if (res.status === 503 && data && data.busy) {
+          // The server worker that took this request has no CPU left for it: try again shortly.
+          this._set('online', '');
+          const err = new EngineError(data.error || '서버 엔진이 바쁩니다. 잠시 후 다시 시도해 주세요.', 'busy', 503);
+          err.retryAfterMs = Number(data.retryAfterMs) || 500;
+          throw err;
+        }
         if (!res.ok || !data || data.ok === false) {
-          const msg = (data && data.error) || (res.status === 404 ? '서버에 chess-engine 함수가 없습니다 (404).' : `서버 오류 (HTTP ${res.status})`);
+          const msg = (data && data.error) || (res.status === 404 ? '서버에 chess-engine 함수가 없습니다 (404).'
+            : res.status === 546 ? '서버 엔진이 계산 한도를 넘었습니다. 잠시 후 다시 시도해 주세요.' : `서버 오류 (HTTP ${res.status})`);
           const code = res.status >= 500 ? 'server' : 'http';
           if (res.status === 401 || res.status === 403) {
             this._set('error', msg);
@@ -105,14 +116,22 @@
       }
     }
 
-    /** POST with one retry on transient failures (cold start, 5xx, network blips). */
-    async post(body, { signal, timeoutMs, retries = 1 } = {}) {
-      let attempt = 0;
+    /**
+     * POST with one retry on transient failures (cold start, 5xx, network blips) and a few
+     * more when the server answers "busy" (its worker is out of CPU; a retry gets a fresh one).
+     */
+    async post(body, { signal, timeoutMs, retries = 1, busyRetries = 5 } = {}) {
+      let attempt = 0, busy = 0;
       for (;;) {
         if (this.state === 'unknown' || this.state === 'offline') this._set('connecting');
         try {
           return await this._fetch(this.endpoint, { method: 'POST', headers: this._headers(true), body: JSON.stringify(body) }, { signal, timeoutMs });
         } catch (e) {
+          if (e.code === 'busy' && busy < busyRetries && !(signal && signal.aborted)) {
+            busy++;
+            await sleep(Math.min(2500, e.retryAfterMs || 500) + Math.floor(Math.random() * 250), signal);
+            continue;
+          }
           const transient = e.code === 'server' || e.code === 'offline' || e.code === 'timeout';
           if (attempt >= retries || !transient || e.status === 400 || (signal && signal.aborted)) throw e;
           if (typeof navigator !== 'undefined' && navigator.onLine === false) throw e;

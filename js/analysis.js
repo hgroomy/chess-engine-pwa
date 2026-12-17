@@ -151,8 +151,13 @@
       this.renderReview();
       const chunks = [];
       for (let i = 0; i < todo.length; i += 6) chunks.push(todo.slice(i, i + 6));
+      const resent = new Map();   // position → times the server sent it back unanalysed
       let failed = 0;
-      const worker = async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const worker = async (startDelay) => {
+        // Two request streams, started apart: requests that reach the server together can be
+        // served by one worker, and a worker's CPU limit is shared by its requests.
+        if (startDelay) await wait(startDelay);
         while (chunks.length && !run.cancelled) {
           const chunk = chunks.shift();
           let data = null;
@@ -163,20 +168,32 @@
               if (attempt === 1) { failed += chunk.length; run.error = e.message; }
             }
           }
+          const again = [];
           if (data && Array.isArray(data.results)) {
             data.results.forEach((r, i) => {
               const k = chunk[i];
+              if (r && r.busy) {
+                // the server ran out of CPU before this position: send it again
+                const n = (resent.get(k) || 0) + 1;
+                resent.set(k, n);
+                if (n <= 4) again.push(k); else failed++;
+                return;
+              }
               if (!r || r.error) return;
               evals[k] = r.eval || null;
               best[k] = r.bestMove || null;
               pv[k] = r.lines && r.lines[0] ? r.lines[0].pv : null;
             });
           }
-          run.done += chunk.length;
+          run.done += chunk.length - again.length;
           if (this.A === A && A.review) { A.review.progress = run.done / Math.max(1, run.total); this.renderReview(); }
+          if (again.length && !run.cancelled) {
+            chunks.unshift(again);
+            await wait(Math.min(2000, (data && data.retryAfterMs) || 400));
+          }
         }
       };
-      await Promise.all([worker(), worker()]);
+      await Promise.all([worker(0), worker(400)]);
       this.reviewRun = null;
       if (run.cancelled || this.A !== A) return;
       this.classifyReview();
@@ -564,11 +581,10 @@
   CS.openReview = function openReview(recordId) {
     const rec = CS.records.all().find((r) => r.id === recordId);
     if (!rec) { toast('기록을 찾을 수 없습니다.'); return; }
-    const lv = CS.levelById(rec.level);
-    const me = rec.userColor === 'w';
+    const info = CS.recordInfo(rec);
     CS.openAnalysis({
-      startFen: rec.startFen, ucis: rec.ucis, recordId: rec.id, cursor: 0, orientation: me ? 'white' : 'black',
-      title: `${me ? '나' : lv.label} vs ${me ? lv.label : '나'} · ${rec.result.replace('1/2-1/2', '½-½')}`,
+      startFen: rec.startFen, ucis: rec.ucis, recordId: rec.id, cursor: 0, orientation: info.orientation,
+      title: `${info.vsTitle || info.white + ' vs ' + info.black} · ${info.res}`,
     });
     An.runReview();
   };

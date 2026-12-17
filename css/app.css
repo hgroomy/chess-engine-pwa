@@ -276,7 +276,7 @@ textarea.input { min-height: 140px; resize: vertical; font-size: 14px; }
   border: 1px solid var(--line-strong);
 }
 .pl-avatar.w { background: #f7f5ef; }
-.pl-avatar.b { background: #2d3036; }
+.pl-avatar.b { background: #2d3036; color: #f4f4f2; }
 .pl-info { min-width: 0; }
 .pl-name { font-weight: 750; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pl-sub { font-size: 12px; color: var(--muted); }
@@ -566,6 +566,55 @@ textarea.input { min-height: 140px; resize: vertical; font-size: 14px; }
 .result-score { margin: 6px 0; font-size: 42px; font-weight: 800; }
 .result-score.win { color: var(--good); }
 .result-score.loss { color: var(--bad); }
+
+/* ------------------------------------------------------------------ 2-player (same device) */
+.mode-box { margin-top: 2px; }
+.name-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.online-hint { margin: 16px 0 0; }
+.online-hint .link { margin: 0; }
+.view.play.local .stage, .stage.no-eval { --evalbar-w: 0px; width: var(--bs); }
+.view.play.facing .player.top { transform: rotate(180deg); }
+.res.local-w { background: #f7f5ef; color: #1f2328; box-shadow: inset 0 0 0 1px var(--line-strong); }
+.res.local-b { background: #2d3036; }
+
+/* ------------------------------------------------------------------ online */
+.center-card { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 26px 16px; text-align: center; }
+.center-card p { margin: 0; }
+.status-line.center { justify-content: center; }
+.btn.wide { width: 100%; margin-top: 12px; }
+.profile-card { display: flex; align-items: center; gap: 12px; }
+.profile-info { flex: 1; min-width: 0; }
+.profile-name { font-weight: 800; font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tc-chips { margin-top: 10px; }
+.tc-chip { display: flex; flex-direction: column; align-items: center; gap: 1px; min-width: 70px; padding: 7px 12px; line-height: 1.2; }
+.tc-chip strong { font-size: 16px; font-variant-numeric: tabular-nums; }
+.tc-chip .tiny { opacity: 0.8; }
+.match-card.searching { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.search-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 12px; margin: 8px 0 10px; }
+.search-time { font-size: 28px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.join-row { display: flex; gap: 8px; margin-top: 10px; }
+.code-input { flex: 1; min-width: 0; text-transform: uppercase; letter-spacing: 4px; font-size: 18px; font-weight: 750; }
+.code-input::placeholder { letter-spacing: 0; font-weight: 500; font-size: 15px; text-transform: none; }
+.room-list { display: flex; flex-direction: column; gap: 8px; }
+.room-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; border-radius: 11px; background: var(--surface-2); }
+.room-row.my-turn { box-shadow: inset 3px 0 0 var(--accent); }
+.online-wait { max-width: 560px; }
+.wait-card { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 24px 16px; text-align: center; }
+.wait-card p { margin: 0; }
+.room-code {
+  padding: 8px 18px; border-radius: 14px; background: var(--surface-2);
+  font-size: clamp(34px, 11vw, 48px); font-weight: 800; letter-spacing: 0.22em; text-indent: 0.22em;
+  user-select: all; -webkit-user-select: all;
+}
+.offer-banner { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; padding: 10px 12px; border-radius: 11px; background: var(--accent-soft); }
+.offer-text { font-weight: 750; }
+.offer-banner .row { margin-top: 0; }
+.online-game .pl-avatar { position: relative; }
+.presence { position: absolute; right: -4px; bottom: -4px; width: 12px; height: 12px; border: 2px solid var(--bg); border-radius: 50%; background: #9e9e9e; }
+.presence.on { background: #22a06b; }
+.room-meta { margin-top: 8px !important; }
+.result-title { margin: 2px 0 0; text-align: center; font-size: 20px; font-weight: 800; }
+.cd { font-variant-numeric: tabular-nums; font-weight: 750; }
 
 /* ------------------------------------------------------------------ toast */
 .toast {

@@ -2,7 +2,7 @@
 /*
  * End-to-end check of the PWA against a running engine server, in Chromium (Playwright).
  *
- *   node tests/e2e.js --app=http://127.0.0.1:8080/ --engine=http://localhost:8000/ [--shots=dir] [--scale=1]
+ *   node tests/e2e.js --app=http://127.0.0.1:8080/ --engine=http://localhost:8000/ [--online=URL] [--shots=dir] [--scale=1]
  *
  * Plays a short game vs L1 (coach on), takes a hint, resigns, runs the server game review,
  * turns on engine lines, solves a puzzle, opens a lesson, checks records and settings,
@@ -19,6 +19,7 @@ const args = Object.fromEntries(process.argv.slice(2).map((a) => {
 }));
 const APP = args.app || 'http://127.0.0.1:8080/';
 const ENGINE = args.engine || 'http://localhost:8000/';
+const ONLINE = args.online || null; // chess-online server, for the settings connection test
 const SHOTS = args.shots || null;
 const SCALE = Number(args.scale || 1);
 if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
@@ -52,11 +53,13 @@ async function closeSheet(page) {
 }
 
 (async () => {
-  const browser = await chromium.launch();
+  // --proxy: reach https servers through the given (or HTTPS_PROXY) proxy; local addresses stay direct
+  const proxy = args.proxy ? { server: args.proxy === true ? process.env.HTTPS_PROXY : args.proxy, bypass: '127.0.0.1,localhost' } : undefined;
+  const browser = await chromium.launch(proxy ? { proxy } : {});
   const context = await browser.newContext({ viewport: { width: 1180, height: 820 }, deviceScaleFactor: SCALE, hasTouch: false });
-  await context.addInitScript((endpoint) => {
-    if (!localStorage.getItem('cs5.settings')) localStorage.setItem('cs5.settings', JSON.stringify({ endpoint }));
-  }, ENGINE);
+  await context.addInitScript((s) => {
+    if (!localStorage.getItem('cs5.settings')) localStorage.setItem('cs5.settings', JSON.stringify(s));
+  }, ONLINE ? { endpoint: ENGINE, onlineEndpoint: ONLINE } : { endpoint: ENGINE });
   const page = await context.newPage();
   page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
   page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
@@ -64,7 +67,7 @@ async function closeSheet(page) {
   console.log('boot');
   await page.goto(APP);
   await page.waitForSelector('#tabs .tab');
-  ok((await page.locator('#tabs .tab').count()) === 5, 'five tabs');
+  ok((await page.locator('#tabs .tab').count()) === 6, 'six tabs (online added)');
   await page.waitForFunction(() => document.querySelector('#net').dataset.state === 'online', null, { timeout: 30000 });
   ok(true, 'server status chip is online');
 
@@ -168,9 +171,14 @@ async function closeSheet(page) {
 
   console.log('settings');
   await page.locator('#btn-settings').click();
-  await page.locator('#sheet-body .btn', { hasText: '연결 테스트' }).click();
-  await page.waitForFunction(() => /연결 성공/.test(document.querySelector('.test-out').textContent), null, { timeout: 30000 });
-  ok(true, 'connection test passes');
+  await page.locator('#sheet-body').getByRole('button', { name: '연결 테스트', exact: true }).click();
+  await page.waitForFunction(() => Array.from(document.querySelectorAll('.test-out')).some((el) => /연결 성공 · .* · API /.test(el.textContent)), null, { timeout: 30000 });
+  ok(true, 'engine connection test passes');
+  if (ONLINE) {
+    await page.locator('#sheet-body').getByRole('button', { name: '온라인 연결 테스트', exact: true }).click();
+    await page.waitForFunction(() => Array.from(document.querySelectorAll('.test-out')).some((el) => /연결 성공 · chess-online .* DB 정상/.test(el.textContent)), null, { timeout: 30000 });
+    ok(true, 'online server connection test passes (DB ok)');
+  }
   await shot(page, '11-settings');
   await closeSheet(page);
 

@@ -34,7 +34,7 @@
     constructor(el, opts = {}) {
       injectPieceStyles();
       this.el = el;
-      this.opts = Object.assign({ orientation: 'white', coordinates: true, animation: true, showLegal: true, autoQueen: false, onMove: null, onSelect: null }, opts);
+      this.opts = Object.assign({ orientation: 'white', coordinates: true, animation: true, showLegal: true, autoQueen: false, facing: false, onMove: null, onSelect: null }, opts);
       this.orientation = this.opts.orientation;
       this.placement = new Array(64).fill(0);
       this.pieces = [];             // { el, p, i }
@@ -129,14 +129,20 @@
 
     setOptions(o) {
       const coordsChanged = o.coordinates !== undefined && o.coordinates !== this.opts.coordinates;
+      const facingChanged = o.facing !== undefined && !!o.facing !== !!this.opts.facing;
       Object.assign(this.opts, o);
       if (coordsChanged) this._layoutSquares();
+      if (facingChanged) for (const pc of this.pieces) this._place(pc.el, pc.i);
       this.el.classList.toggle('cb-nolegal', !this.opts.showLegal);
     }
 
+    /** Face-to-face play: Black's pieces are drawn upside down for the player across the table. */
+    /** Face-to-face play: the pieces of the side sitting at the top are turned toward that player. */
+    _spin(el) { return this.opts.facing && !!el.dataset.black === (this.orientation === 'white') ? ' rotate(180deg)' : ''; }
+
     _place(el, i) {
       const [x, y] = this._iToXY(i);
-      el.style.transform = `translate(${x * 100}%, ${y * 100}%)`;
+      el.style.transform = `translate(${x * 100}%, ${y * 100}%)` + this._spin(el);
     }
 
     // ---------------------------------------------------------------- position
@@ -180,6 +186,7 @@
       for (const i of remaining) {
         const el = document.createElement('div');
         el.className = 'cb-piece p' + placement[i] + (animate ? ' appear' : '');
+        if (placement[i] >= 9) el.dataset.black = '1';
         this._place(el, i);
         this.pcLayer.appendChild(el);
         next.push({ el, p: placement[i], i });
@@ -359,7 +366,7 @@
       if (d.el) {
         const sz = d.rect.width / 8;
         const x = e.clientX - d.rect.left - sz / 2, y = e.clientY - d.rect.top - sz / 2;
-        d.el.style.transform = `translate(${x}px, ${y}px) scale(1.12)`;
+        d.el.style.transform = `translate(${x}px, ${y}px) scale(1.12)` + this._spin(d.el);
       }
       const over = this._sqAt(e);
       if (over !== d.over) {
@@ -426,6 +433,7 @@
       this.promoLayer.innerHTML = '';
       const box = document.createElement('div');
       box.className = 'cb-promo-box';
+      if (this.opts.facing && white === (this.orientation === 'black')) box.style.transform = 'rotate(180deg)';
       const title = document.createElement('div');
       title.className = 'cb-promo-title';
       title.textContent = '승급할 기물을 고르세요';

@@ -11,7 +11,7 @@
   const { EngineClient, DEFAULT_ENDPOINT } = window.ChessEngineClient;
   const Book = window.OpeningBook;
 
-  const VERSION = '5.0.0';
+  const VERSION = '5.1.0';
   CS.VERSION = VERSION;
   CS.R = R;
 
@@ -43,10 +43,12 @@
   ];
 
   // ------------------------------------------------------------------ settings
+  CS.TIME_CONTROLS = TIME_CONTROLS;
   const DEFAULTS = {
     endpoint: DEFAULT_ENDPOINT, apiKey: '', theme: 'auto', boardTheme: 'green',
     coords: true, animation: true, sound: true, showLegal: true, autoQueen: false,
     coach: true, evalBar: true, level: 4, color: 'w', time: 'none',
+    mode: 'ai', localOrient: 'fixed', localNames: { w: '', b: '' }, onlineEndpoint: '',
   };
   const settings = Object.assign({}, DEFAULTS, store.get('cs5.settings', {}));
   if (!settings.endpoint) settings.endpoint = DEFAULT_ENDPOINT;
@@ -82,9 +84,14 @@
   engine.onState(renderStatus);
 
   let warmPromise = null;
-  CS.warm = function warm(force) {
+  /**
+   * Checks that the engine server answers (status light). Each search request runs on a fresh
+   * server worker, so loading Stockfish ahead of time would not make the next move faster:
+   * only the settings connection test (full) asks the server to load the engine.
+   */
+  CS.warm = function warm(force, full) {
     if (warmPromise && !force) return warmPromise;
-    warmPromise = engine.info({ warm: true }).catch((e) => { warmPromise = null; throw e; });
+    warmPromise = engine.info({ warm: !!full }).catch((e) => { warmPromise = null; throw e; });
     warmPromise.catch(() => {});
     return warmPromise;
   };
@@ -158,6 +165,7 @@
   CS.REASON_TEXT = {
     checkmate: '체크메이트', stalemate: '스테일메이트', insufficient: '기물 부족 무승부', threefold: '3회 동형반복',
     fifty: '50수 규칙', resign: '기권', timeout: '시간 초과', 'timeout-draw': '시간 초과 (상대 메이트 불가)', agreement: '합의 무승부',
+    abandon: '상대 이탈', aborted: '대국 취소', cancelled: '방 닫힘',
   };
 
   /** Short eval for the narrow bar: "0.3", "12", "M3" (the side of the bar shows who is ahead). */
@@ -226,16 +234,44 @@
     clear() { store.set('cs5.records', []); },
   };
 
-  CS.pgnFor = function pgnFor(rec) {
-    const user = rec.userColor === 'w';
-    const lv = CS.levelById(rec.level);
+  /** Player names and labels of a finished game record (AI, 2-player or online). */
+  CS.recordInfo = function recordInfo(r) {
+    const res = r.result ? r.result.replace('1/2-1/2', '½-½') : '*';
+    if (r.mode === 'local') {
+      const n = r.names || { w: '백', b: '흑' };
+      return {
+        white: n.w, black: n.b, title: `2인 대국 · ${n.w} vs ${n.b}`, event: '체스 스튜디오 2인 대국', orientation: 'white',
+        badge: r.result === '1-0' ? ['local-w', '백승'] : r.result === '0-1' ? ['local-b', '흑승'] : ['draw', '무'], res,
+      };
+    }
+    const meW = r.userColor === 'w';
+    const badge = r.outcome === 'win' ? ['win', '승'] : r.outcome === 'loss' ? ['loss', '패'] : ['draw', '무'];
+    if (r.mode === 'online') {
+      const opp = r.opp || {};
+      const oppName = (opp.name || '상대') + (opp.rating ? ` (${opp.rating})` : '');
+      return {
+        white: meW ? (r.myName || '나') : (opp.name || '상대'), black: meW ? (opp.name || '상대') : (r.myName || '나'),
+        title: `온라인 · ${oppName} · 나는 ${meW ? '백' : '흑'}`, event: r.rated ? '체스 스튜디오 온라인 (레이팅)' : '체스 스튜디오 온라인',
+        orientation: meW ? 'white' : 'black', badge, res,
+        extra: r.rated && typeof r.ratingDelta === 'number' ? `레이팅 ${r.ratingDelta >= 0 ? '+' : ''}${r.ratingDelta}` : (r.rated ? '레이팅' : '친선'),
+      };
+    }
+    const lv = CS.levelById(r.level);
     const ai = `Stockfish 19 · ${lv.label} (${lv.elo})`;
+    return {
+      white: meW ? '나' : ai, black: meW ? ai : '나', title: `${lv.label} (${lv.elo}) · 나는 ${meW ? '백' : '흑'}`,
+      event: '체스 스튜디오 대국', orientation: meW ? 'white' : 'black', badge, res, vsTitle: `${meW ? '나' : lv.label} vs ${meW ? lv.label : '나'}`,
+    };
+  };
+
+  CS.pgnFor = function pgnFor(rec) {
+    const info = CS.recordInfo(rec);
     const d = new Date(rec.date || Date.now());
     const p = (n) => String(n).padStart(2, '0');
     return R.exportPgn({
       headers: {
-        Event: '체스 스튜디오 대국', Site: 'Chess Studio PWA', Date: `${d.getFullYear()}.${p(d.getMonth() + 1)}.${p(d.getDate())}`,
-        White: user ? '나' : ai, Black: user ? ai : '나', Termination: CS.REASON_TEXT[rec.reason] || undefined,
+        Event: info.event, Site: 'Chess Studio PWA', Date: `${d.getFullYear()}.${p(d.getMonth() + 1)}.${p(d.getDate())}`,
+        White: info.white, Black: info.black, Termination: CS.REASON_TEXT[rec.reason] || undefined,
         TimeControl: rec.tc && rec.tc !== 'none' ? rec.tc : undefined,
       },
       startFen: rec.startFen, sans: rec.sans, result: rec.result || '*',
@@ -246,30 +282,43 @@
   const views = {};
   CS.views = views;
   let currentView = null;
+  let currentArg = null;
   CS.registerView = (v) => { views[v.id] = v; };
+  /** Show a view. arg (optional) is part of the address: #/online/K7Q2XM */
   CS.go = function go(id, arg) {
     const v = views[id];
     if (!v) return;
     if (currentView && currentView.unmount) currentView.unmount();
     currentView = v;
+    currentArg = arg || null;
     const main = $('#main');
     main.innerHTML = '';
     main.dataset.view = id;
     for (const b of $$('.tab')) b.classList.toggle('active', b.dataset.view === id);
-    v.mount(main, arg);
+    v.mount(main, currentArg);
     store.set('cs5.view', id);
     main.scrollTop = 0;
-    if (location.hash !== '#/' + id) {
-      try { history.replaceState(null, '', '#/' + id); } catch (e) { /* ignore */ }
+    const want = '#/' + id + (currentArg ? '/' + encodeURIComponent(currentArg) : '');
+    if (location.hash !== want) {
+      try { history.replaceState(null, '', want); } catch (e) { /* ignore */ }
     }
   };
   CS.currentView = () => currentView;
+  CS.currentArg = () => currentArg;
+  CS.parseHash = function parseHash() {
+    const parts = location.hash.replace(/^#\/?/, '').split('/');
+    let arg = null;
+    try { arg = parts[1] ? decodeURIComponent(parts[1]) : null; } catch (e) { arg = null; }
+    return { id: parts[0] || '', arg };
+  };
 
   // ==================================================================
   // Play controller
   // ==================================================================
+  const cleanLocalName = (s, d) => Array.from(String(s || '').replace(/[\u0000-\u001f<>]/g, '').trim()).slice(0, 10).join('') || d;
+
   const Play = {
-    g: null, pos: null, ui: null, thinking: false, abort: null, error: null, hintArrow: null, ticker: null, aiTimer: null,
+    g: null, pos: null, ui: null, thinking: false, abort: null, error: null, hintArrow: null, ticker: null, aiTimer: null, flipTimer: null,
 
     load() {
       const g = store.get('cs5.game', null);
@@ -282,12 +331,32 @@
     rebuild() {
       this.pos = CS.posAt(this.g.startFen, this.g.ucis);
     },
-    userSide() { return this.g.userColor === 'w' ? R.WHITE : R.BLACK; },
-    isUserTurn() { return !!this.g && !this.g.over && this.pos.side === this.userSide(); },
+    isLocal() { return !!this.g && this.g.mode === 'local'; },
+    userSide() { return this.isLocal() ? this.pos.side : (this.g.userColor === 'w' ? R.WHITE : R.BLACK); },
+    isUserTurn() { return !!this.g && !this.g.over && (this.isLocal() || this.pos.side === this.userSide()); },
     level() { return CS.levelById(this.g.level); },
+    /** Board orientation a game starts with. */
+    defaultOrientation() {
+      const g = this.g;
+      if (!g) return 'white';
+      if (g.mode === 'local') return g.orient === 'auto' && this.pos.side === R.BLACK ? 'black' : 'white';
+      return g.userColor === 'w' ? 'white' : 'black';
+    },
+    /** 2-player "turn the board" mode: the side to move sits at the bottom. */
+    autoOrient(delayed) {
+      const g = this.g;
+      if (!this.ui || !g || g.mode !== 'local' || g.orient !== 'auto' || g.over) return;
+      clearTimeout(this.flipTimer);
+      this.flipTimer = setTimeout(() => {
+        if (!this.ui || this.g !== g || g.over) return;
+        const want = this.pos.side === R.WHITE ? 'white' : 'black';
+        if (this.ui.board.orientation !== want) { this.ui.board.setOrientation(want); this.renderPlayers(); }
+      }, delayed ? 450 : 0);
+    },
 
     newGame(opts) {
       this.cancelAi();
+      const local = opts.mode === 'local';
       let color = opts.color;
       if (color === 'r') color = Math.random() < 0.5 ? 'w' : 'b';
       const tc = TIME_CONTROLS.find((t) => t.id === opts.time) || TIME_CONTROLS[0];
@@ -296,19 +365,22 @@
       if (opts.startFen && opts.color === 'auto') color = startPos.side === R.WHITE ? 'w' : 'b';
       this.g = {
         v: 5, id: 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), created: Date.now(),
-        startFen: startPos.fen(), ucis: [], sans: [], userColor: color, level: opts.level, coachOn: opts.coach !== false,
+        mode: local ? 'local' : 'ai',
+        startFen: startPos.fen(), ucis: [], sans: [], userColor: local ? 'w' : color, level: local ? null : opts.level, coachOn: !local && opts.coach !== false,
+        names: local ? { w: cleanLocalName(opts.names && opts.names.w, '백'), b: cleanLocalName(opts.names && opts.names.b, '흑') } : null,
+        orient: local ? (['fixed', 'auto', 'face'].includes(opts.orient) ? opts.orient : 'fixed') : null,
         tc: tc.id, clock: tc.base ? { w: tc.base, b: tc.base, inc: tc.inc, turnStart: Date.now() } : null,
         evals: {}, best: {}, pv: {}, coach: {}, over: false, result: null, reason: null, hints: 0, undos: 0,
       };
-      if (startFen === R.START_FEN || startPos.key() === new R.Position(R.START_FEN).key()) this.g.evals[0] = { cp: 25, mate: null, depth: 0 };
+      if (!local && (startFen === R.START_FEN || startPos.key() === new R.Position(R.START_FEN).key())) this.g.evals[0] = { cp: 25, mate: null, depth: 0 };
       this.pos = startPos;
       this.error = null;
       this.hintArrow = null;
       this.save();
       this.render(false);
-      CS.warm().catch(() => {});
+      if (!local) CS.warm().catch(() => {});
       this.startTicker();
-      if (!this.isUserTurn()) this.requestAi();
+      if (!local && !this.isUserTurn()) this.requestAi();
     },
 
     // ---- clocks
@@ -376,7 +448,9 @@
       if (st.over) this.finish(st.result, st.reason, true);
       this.save();
       this.render(true);
-      if (!g.over && !byAi) this.requestAi();
+      if (g.over) return;
+      if (g.mode === 'local') this.autoOrient(true);
+      else if (!byAi) this.requestAi();
     },
 
     userMove(from, to, promo) {
@@ -397,7 +471,7 @@
 
     async requestAi() {
       const g = this.g;
-      if (!g || g.over || this.isUserTurn()) return;
+      if (!g || g.over || g.mode === 'local' || this.isUserTurn()) return;
       this.cancelAi();
       const ctrl = new AbortController();
       this.abort = ctrl;
@@ -476,13 +550,24 @@
         g.clock.turnStart = null;
       }
       clearInterval(this.ticker);
+      clearTimeout(this.flipTimer);
       this.cancelAi();
+      if (g.mode === 'local') {
+        CS.records.add({
+          id: g.id, mode: 'local', date: g.endedAt, names: g.names, userColor: 'w', outcome: null,
+          result, reason, startFen: g.startFen, ucis: g.ucis.slice(), sans: g.sans.slice(), tc: g.tc, undos: g.undos,
+        });
+        this.save();
+        Sound.play('end');
+        setTimeout(() => this.showResult(), fromMove ? 650 : 50);
+        return;
+      }
       const userWhite = g.userColor === 'w';
       const outcome = result === '1/2-1/2' ? 'draw' : ((result === '1-0') === userWhite ? 'win' : 'loss');
       const accs = Object.entries(g.coach).map(([, c]) => c.acc).filter((x) => typeof x === 'number');
       const lv = this.level();
       CS.records.add({
-        id: g.id, date: g.endedAt, userColor: g.userColor, level: g.level, levelLabel: lv.label, levelElo: lv.elo,
+        id: g.id, mode: 'ai', date: g.endedAt, userColor: g.userColor, level: g.level, levelLabel: lv.label, levelElo: lv.elo,
         result, reason, outcome, startFen: g.startFen, ucis: g.ucis.slice(), sans: g.sans.slice(), tc: g.tc,
         hints: g.hints, undos: g.undos, coachAcc: accs.length ? CS.gameAccuracy(accs) : null,
       });
@@ -494,6 +579,17 @@
     showResult() {
       const g = this.g;
       if (!g || !g.over) return;
+      if (g.mode === 'local') {
+        const title = g.result === '1-0' ? `${g.names.w} (백) 승리!` : g.result === '0-1' ? `${g.names.b} (흑) 승리!` : '무승부';
+        const body = h('div', { class: 'result-box' },
+          h('div', { class: 'result-score ' + (g.result === '1/2-1/2' ? 'draw' : 'win'), text: g.result.replace('1/2-1/2', '½-½') }),
+          h('p', { class: 'sheet-text', text: `${CS.REASON_TEXT[g.reason] || g.reason} · ${g.names.w} vs ${g.names.b} · ${Math.ceil(g.sans.length / 2)}수` }));
+        openSheet(title, body, [
+          { label: '새 게임', run: (close) => { close(); setTimeout(() => this.openNewGame(), 240); } },
+          { label: '게임 리뷰', tone: 'primary', run: (close) => { close(); CS.openReview(g.id); } },
+        ]);
+        return;
+      }
       const userWhite = g.userColor === 'w';
       const outcome = g.result === '1/2-1/2' ? 'draw' : ((g.result === '1-0') === userWhite ? 'win' : 'loss');
       const title = outcome === 'win' ? '승리했습니다! 🎉' : outcome === 'loss' ? '아쉽게 졌습니다' : '무승부';
@@ -514,6 +610,21 @@
     // ---- actions
     async resign() {
       if (!this.g || this.g.over) return;
+      if (this.isLocal()) {
+        const g = this.g;
+        const pick = await new Promise((resolve) => {
+          let done = false;
+          const fin = (v) => { if (!done) { done = true; resolve(v); } };
+          openSheet('기권', h('p', { class: 'sheet-text', text: '어느 쪽이 기권하나요?' }), [
+            { label: `${g.names.w} (백) 기권`, run: (close) => { fin('w'); close(); } },
+            { label: `${g.names.b} (흑) 기권`, run: (close) => { fin('b'); close(); } },
+          ], { onClose: () => fin(null) });
+        });
+        if (!pick || this.g !== g || g.over) return;
+        this.finish(pick === 'w' ? '0-1' : '1-0', 'resign');
+        this.render(false);
+        return;
+      }
       if (!(await confirmSheet('기권', '정말 기권하시겠어요?', '기권', 'danger'))) return;
       this.cancelAi();
       this.finish(this.g.userColor === 'w' ? '0-1' : '1-0', 'resign');
@@ -523,6 +634,12 @@
     offerDraw() {
       const g = this.g;
       if (!g || g.over) return;
+      if (g.mode === 'local') {
+        confirmSheet('무승부', '두 사람이 무승부에 합의했나요?', '무승부로 끝내기').then((yes) => {
+          if (yes && this.g === g && !g.over) { this.finish('1/2-1/2', 'agreement'); this.render(false); }
+        });
+        return;
+      }
       if (g.ucis.length < 30) { toast('AI: 아직 대국 초반이라 무승부를 거절합니다.'); return; }
       const ev = this.latestEval();
       if (!ev) { toast('AI: 무승부를 거절합니다.'); return; }
@@ -540,6 +657,15 @@
     takeback() {
       const g = this.g;
       if (!g || g.over) return;
+      if (g.mode === 'local') {
+        if (!g.ucis.length) return;
+        this.undoPlies(1);
+        g.undos++;
+        this.save();
+        this.render(false);
+        this.autoOrient(false);
+        return;
+      }
       if (this.thinking) {
         // cancel the pending AI move and take back the user's last move
         this.cancelAi();
@@ -574,7 +700,7 @@
 
     async hint() {
       const g = this.g;
-      if (!g || g.over || !this.isUserTurn() || this.thinking) return;
+      if (!g || g.over || g.mode === 'local' || !this.isUserTurn() || this.thinking) return;
       const ply = g.ucis.length;
       let best = g.best[ply];
       const btn = this.ui && this.ui.root.querySelector('[data-act="hint"]');
@@ -632,19 +758,24 @@
       main.appendChild(root);
       const board = CS.makeBoard(boardEl, { onMove: (f, t, p) => this.userMove(f, t, p) });
       this.ui = { root, board, evalbar, top, bottom, status, coach, moves, actions };
-      if (this.g) board.setOrientation(this.g.userColor === 'w' ? 'white' : 'black');
+      if (this.g) board.setOrientation(this.defaultOrientation());
       this.render(false);
       this.startTicker();
       if (this.g && !this.g.over && !this.isUserTurn() && !this.thinking) this.requestAi();
       if (!this.g) setTimeout(() => this.openNewGame(), 300);
     },
 
-    unmount() { this.ui = null; },
+    unmount() { clearTimeout(this.flipTimer); this.ui = null; },
 
     render(animate) {
       const ui = this.ui;
       if (!ui) return;
       const g = this.g;
+      const local = !!g && g.mode === 'local';
+      const facing = local && g.orient === 'face';
+      ui.root.classList.toggle('local', local);
+      ui.root.classList.toggle('facing', facing);
+      if (!!ui.board.opts.facing !== facing) ui.board.setOptions({ facing });
       if (!g) {
         ui.board.setPosition(UI.placementOf(new R.Position(R.START_FEN)), { animate: false });
         ui.board.setMovable(null);
@@ -659,11 +790,12 @@
       }
       const pos = this.pos;
       ui.board.setPosition(UI.placementOf(pos), { lastMove: CS.lastMoveOf(pos), check: CS.checkSquare(pos), animate });
-      ui.board.setMovable(this.isUserTurn() && !this.thinking ? { color: g.userColor === 'w' ? 'white' : 'black', dests: UI.destsOf(pos, R) } : null);
+      const moverColor = local ? (pos.side === R.WHITE ? 'white' : 'black') : (g.userColor === 'w' ? 'white' : 'black');
+      ui.board.setMovable(this.isUserTurn() && !this.thinking ? { color: moverColor, dests: UI.destsOf(pos, R) } : null);
       const arrows = [];
       if (this.hintArrow) arrows.push(this.hintArrow);
       ui.board.setArrows(arrows);
-      ui.evalbar.hidden = !settings.evalBar;
+      ui.evalbar.hidden = !settings.evalBar || local;
       CS.setEvalBar(ui.evalbar, this.latestEval(), ui.board.orientation);
       this.renderStatus();
       this.renderCoach();
@@ -677,7 +809,16 @@
       ui.status.innerHTML = '';
       const lv = this.level();
       let line, tone = '';
-      if (g.over) {
+      if (g.over && g.mode === 'local') {
+        const who = g.result === '1-0' ? `${g.names.w}(백) 승리` : g.result === '0-1' ? `${g.names.b}(흑) 승리` : '무승부';
+        line = `${who} · ${CS.REASON_TEXT[g.reason] || g.reason} (${g.result.replace('1/2-1/2', '½-½')})`;
+        tone = g.result === '1/2-1/2' ? '' : 'win';
+      } else if (g.mode === 'local') {
+        const side = this.pos.side === R.WHITE ? 'w' : 'b';
+        const who = `${g.names[side]} 차례 (${side === 'w' ? '백' : '흑'})`;
+        line = this.pos.inCheck() ? '체크! ' + who : who;
+        tone = this.pos.inCheck() ? 'check' : 'turn';
+      } else if (g.over) {
         const userWhite = g.userColor === 'w';
         const outcome = g.result === '1/2-1/2' ? 'draw' : ((g.result === '1-0') === userWhite ? 'win' : 'loss');
         line = `${outcome === 'win' ? '승리' : outcome === 'loss' ? '패배' : '무승부'} · ${CS.REASON_TEXT[g.reason] || g.reason} (${g.result.replace('1/2-1/2', '½-½')})`;
@@ -708,7 +849,7 @@
 
     renderCoach() {
       const ui = this.ui, g = this.g;
-      const show = g.coachOn && settings.coach;
+      const show = g.mode !== 'local' && g.coachOn && settings.coach;
       ui.coach.hidden = !show;
       if (!show) return;
       ui.coach.innerHTML = '';
@@ -750,15 +891,17 @@
       const orient = ui.board.orientation;
       const topIsWhite = orient === 'black';
       const mat = g ? CS.material(this.pos) : null;
+      const local = !!g && g.mode === 'local';
       const strip = (el, isWhite) => {
         el.innerHTML = '';
-        const isUser = g ? (g.userColor === 'w') === isWhite : isWhite;
-        const lv = g ? this.level() : null;
-        const name = !g ? (isWhite ? '백' : '흑') : isUser ? '나' : `AI · ${lv.label}`;
-        const sub = !g ? '' : isUser ? (isWhite ? '백' : '흑') : `Elo ${lv.elo}`;
+        const isUser = g ? (local || (g.userColor === 'w') === isWhite) : isWhite;
+        const lv = g && !local ? this.level() : null;
+        const name = !g ? (isWhite ? '백' : '흑') : local ? g.names[isWhite ? 'w' : 'b'] : isUser ? '나' : `AI · ${lv.label}`;
+        const sub = !g ? '' : local || isUser ? (isWhite ? '백' : '흑') : `Elo ${lv.elo}`;
         const toMove = g && !g.over && (this.pos.side === R.WHITE) === isWhite;
         el.classList.toggle('to-move', !!toMove);
-        el.append(h('div', { class: 'pl-avatar ' + (isWhite ? 'w' : 'b'), text: isUser ? '🙂' : '🤖' }),
+        el.classList.toggle('black-side', !isWhite);
+        el.append(h('div', { class: 'pl-avatar ' + (isWhite ? 'w' : 'b'), text: local ? (isWhite ? '♔' : '♚') : isUser ? '🙂' : '🤖' }),
           h('div', { class: 'pl-info' }, h('div', { class: 'pl-name', text: name }), h('div', { class: 'pl-sub', text: sub })));
         if (mat) {
           const caps = isWhite ? mat.capturedByWhite : mat.capturedByBlack;
@@ -787,7 +930,7 @@
       const ui = this.ui, g = this.g;
       ui.moves.innerHTML = '';
       const classes = {};
-      if (g.coachOn && settings.coach) for (const [k, c] of Object.entries(g.coach)) classes[k] = c.cls;
+      if (g.mode !== 'local' && g.coachOn && settings.coach) for (const [k, c] of Object.entries(g.coach)) classes[k] = c.cls;
       const list = CS.moveListEl(g.startFen, g.sans, { classes, current: g.sans.length });
       ui.moves.appendChild(list);
       requestAnimationFrame(() => { ui.moves.scrollTop = ui.moves.scrollHeight; });
@@ -802,9 +945,12 @@
         b.hidden = !visible;
       };
       const live = !!g && !g.over;
+      const local = !!g && g.mode === 'local';
       set('undo', live && g.ucis.length > 0, live);
-      set('hint', live && this.isUserTurn() && !this.thinking, live);
+      set('hint', live && !local && this.isUserTurn() && !this.thinking, live && !local);
       set('draw', live, live);
+      const drawBtn = ui.actions.querySelector('[data-act="draw"]');
+      if (drawBtn) drawBtn.textContent = local ? '무승부 합의' : '무승부 제안';
       set('resign', live, live);
       set('flip', true);
       set('review', !!g && g.over, !!g && g.over);
@@ -812,8 +958,13 @@
     },
 
     // ---- new game sheet
-    openNewGame() {
-      const sel = { level: settings.level, color: settings.color, time: settings.time, coach: settings.coach };
+    openNewGame(preset) {
+      const ln = settings.localNames || {};
+      const sel = {
+        mode: (preset && preset.mode) || (settings.mode === 'local' ? 'local' : 'ai'),
+        level: settings.level, color: settings.color, time: settings.time, coach: settings.coach,
+        orient: settings.localOrient || 'fixed', names: { w: ln.w || '', b: ln.b || '' },
+      };
       const levelGrid = h('div', { class: 'level-grid' });
       const paintLevels = () => {
         levelGrid.innerHTML = '';
@@ -837,24 +988,53 @@
         paint();
         return wrap;
       };
-      const content = h('div', { class: 'newgame' },
+      const ORIENT_DESC = {
+        fixed: '백이 항상 아래쪽입니다. 나란히 앉아서 둘 때 좋아요.',
+        auto: '수를 둘 때마다 판이 돌아가서 차례인 사람 쪽이 아래로 옵니다.',
+        face: '아이패드를 탁자에 놓고 마주 앉을 때: 흑 기물과 흑 쪽 정보가 반대편을 향합니다.',
+      };
+      const orientDesc = h('p', { class: 'small muted', text: ORIENT_DESC[sel.orient] });
+      const nameInput = (side, ph) => h('input', {
+        class: 'input', type: 'text', maxlength: '10', placeholder: ph, value: sel.names[side], autocomplete: 'off',
+        'aria-label': ph, oninput: (e) => { sel.names[side] = e.target.value; },
+      });
+      const aiBox = h('div', { class: 'mode-box' },
         h('div', { class: 'field-label', text: 'AI 단계' }), levelGrid, desc,
         h('div', { class: 'field-label', text: '내 색' }),
         seg('내 색', [['w', '백 (선수)'], ['r', '무작위'], ['b', '흑']], () => sel.color, (v) => { sel.color = v; }),
+        h('label', { class: 'check-row' }, h('input', { type: 'checkbox', checked: sel.coach, onchange: (e) => { sel.coach = e.target.checked; } }), '코치 (내 수를 서버가 평가)'));
+      const localBox = h('div', { class: 'mode-box' },
+        h('p', { class: 'small muted', text: '한 기기에서 두 사람이 번갈아 둡니다. 서버 없이도 둘 수 있어요.' }),
+        h('div', { class: 'field-label', text: '이름 (선택)' }),
+        h('div', { class: 'name-row' }, nameInput('w', '백 이름'), nameInput('b', '흑 이름')),
+        h('div', { class: 'field-label', text: '화면 방향' }),
+        seg('화면 방향', [['fixed', '고정'], ['auto', '차례마다 회전'], ['face', '마주 보기']], () => sel.orient, (v) => { sel.orient = v; orientDesc.textContent = ORIENT_DESC[v]; }),
+        orientDesc);
+      const paintMode = () => { aiBox.hidden = sel.mode !== 'ai'; localBox.hidden = sel.mode !== 'local'; };
+      const content = h('div', { class: 'newgame' },
+        seg('대국 방식', [['ai', '🤖 AI와 대국'], ['local', '👥 2인 대국 (같은 기기)']], () => sel.mode, (v) => { sel.mode = v; paintMode(); }),
+        aiBox, localBox,
         h('div', { class: 'field-label', text: '시간' }),
         h('select', { class: 'input', onchange: (e) => { sel.time = e.target.value; } }, TIME_CONTROLS.map((t) => h('option', { value: t.id, selected: sel.time === t.id, text: t.label }))),
-        h('label', { class: 'check-row' }, h('input', { type: 'checkbox', checked: sel.coach, onchange: (e) => { sel.coach = e.target.checked; } }), '코치 (내 수를 서버가 평가)'));
+        h('p', { class: 'small muted online-hint' }, '멀리 있는 친구와 두거나 새 상대를 찾으려면 ', h('button', { type: 'button', class: 'link', onclick: () => { closeSheet(); setTimeout(() => CS.go('online'), 230); } }, '온라인 대국'), '을 이용하세요.'));
       paintLevels();
+      paintMode();
       openSheet('새 게임', content, [
         { label: '취소', run: (close) => close() },
         {
           label: '대국 시작', tone: 'primary', run: (close) => {
-            settings.level = sel.level; settings.color = sel.color; settings.time = sel.time; settings.coach = sel.coach;
+            settings.mode = sel.mode; settings.time = sel.time;
+            if (sel.mode === 'local') {
+              settings.localOrient = sel.orient;
+              settings.localNames = { w: sel.names.w.trim(), b: sel.names.b.trim() };
+            } else {
+              settings.level = sel.level; settings.color = sel.color; settings.coach = sel.coach;
+            }
             CS.saveSettings();
             close();
             if (CS.currentView() !== Play.view) CS.go('play');
             this.newGame(sel);
-            if (this.ui) this.ui.board.setOrientation(this.g.userColor === 'w' ? 'white' : 'black');
+            if (this.ui) this.ui.board.setOrientation(this.defaultOrientation());
             this.render(false);
           },
         },
@@ -875,8 +1055,8 @@
           label: '시작', tone: 'primary', run: (close) => {
             close();
             CS.go('play');
-            this.newGame({ level: sel.level, color: 'auto', time: 'none', coach: settings.coach, startFen });
-            if (this.ui) this.ui.board.setOrientation(this.g.userColor === 'w' ? 'white' : 'black');
+            this.newGame({ mode: 'ai', level: sel.level, color: 'auto', time: 'none', coach: settings.coach, startFen });
+            if (this.ui) this.ui.board.setOrientation(this.defaultOrientation());
             this.render(false);
           },
         },
@@ -893,7 +1073,7 @@
   function buildChrome() {
     const tabs = $('#tabs');
     tabs.innerHTML = '';
-    const order = ['play', 'analysis', 'puzzles', 'learn', 'records'];
+    const order = ['play', 'online', 'analysis', 'puzzles', 'learn', 'records'];
     for (const id of order) {
       const v = views[id];
       if (!v) continue;
@@ -933,15 +1113,15 @@
     applyTheme();
     buildChrome();
     Play.load();
-    const fromHash = location.hash.replace(/^#\/?/, '');
-    const last = views[fromHash] ? fromHash : store.get('cs5.view', 'play');
-    CS.go(views[last] ? last : 'play');
+    const fromHash = CS.parseHash();
+    const last = views[fromHash.id] ? fromHash.id : store.get('cs5.view', 'play');
+    CS.go(views[last] ? last : 'play', views[fromHash.id] ? fromHash.arg : null);
     window.addEventListener('hashchange', () => {
-      const id = location.hash.replace(/^#\/?/, '');
-      if (views[id] && (!currentView || currentView.id !== id)) CS.go(id);
+      const { id, arg } = CS.parseHash();
+      if (views[id] && (!currentView || currentView.id !== id || (arg || null) !== currentArg)) CS.go(id, arg);
     });
     registerSW();
-    // Wake the server engine in the background so the first AI move is fast.
+    // Check the engine server in the background (status light).
     if (navigator.onLine !== false) CS.warm().catch(() => {});
     window.addEventListener('online', () => CS.warm(true).catch(() => {}));
     window.addEventListener('offline', () => renderStatus());
