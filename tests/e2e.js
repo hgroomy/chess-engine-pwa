@@ -65,11 +65,19 @@ async function closeSheet(page) {
   page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
 
   console.log('boot');
+  let loads = 0;
+  page.on('load', () => { loads++; });
   await page.goto(APP);
   await page.waitForSelector('#tabs .tab');
   ok((await page.locator('#tabs .tab').count()) === 6, 'six tabs (online added)');
   await page.waitForFunction(() => document.querySelector('#net').dataset.state === 'online', null, { timeout: 30000 });
   ok(true, 'server status chip is online');
+  // First visit: the service worker takes control (clients.claim) and the page must not reload
+  // (a reload there interrupts the first game; on a slow host it lands seconds after opening).
+  try { await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 20000 }); } catch (e) { /* checked below */ }
+  await page.waitForTimeout(1000);
+  await page.waitForSelector('#tabs .tab');
+  ok(loads === 1 && (await page.evaluate(() => !!navigator.serviceWorker.controller)), `first visit: the service worker takes over without a reload (${loads} load${loads === 1 ? '' : 's'})`);
 
   console.log('new game vs L1');
   await page.waitForSelector('#sheet-layer.open .level-card');
@@ -234,7 +242,11 @@ async function closeSheet(page) {
 
   await browser.close();
   for (const e of errors) console.log('  ! ' + e);
-  const realErrors = errors.filter((e) => !/net::ERR_INTERNET_DISCONNECTED|Failed to fetch|ERR_FAILED/.test(e));
+  // Offline-test noise, and the browser's own log line for engine answers the client retries:
+  // 503 busy (the worker's CPU is spoken for) and 546 (Supabase stopped the worker, e.g. a
+  // request routed to a worker that was already shutting down). The checks above show the
+  // retried work was done.
+  const realErrors = errors.filter((e) => !/net::ERR_INTERNET_DISCONNECTED|Failed to fetch|ERR_FAILED|Failed to load resource: the server responded with a status of (503|546)/.test(e));
   ok(realErrors.length === 0, 'no page errors');
   console.log(`\ne2e: ${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

@@ -1091,9 +1091,13 @@
 
   function registerSW() {
     if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
+    // Reload only when a new version replaces the one this page runs on. On the first visit
+    // the worker also takes control (clients.claim), and reloading then would interrupt
+    // whatever the visitor has started; this page already runs the newest files.
+    const hadController = !!navigator.serviceWorker.controller;
     let reloading = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (reloading) return;
+      if (!hadController || reloading) return;
       reloading = true;
       location.reload();
     });
