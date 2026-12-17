@@ -1,103 +1,165 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="ko">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#0b1020">
-  <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="Chess Lab">
-  <meta name="description" content="서버 기반 체스 엔진과 함께하는 체스 PWA">
-  <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="apple-touch-icon" href="/icons/icon-192.png">
-  <link rel="icon" href="/icons/icon-192.png">
-  <link rel="stylesheet" href="/styles.css">
-  <title>Chess Engine Lab</title>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>체스 분석실 v5</title>
+  <meta name="description" content="ChessCore v5.0 엔진 기반 오프라인 지원 체스 PWA" />
+  <meta name="theme-color" content="#14191d" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="체스 v5" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+  <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
   <div class="app-shell">
     <header class="topbar">
-      <a class="brand" href="/" aria-label="Chess Lab 홈">
-        <span class="brand-mark">♔</span>
-        <span><strong>CHESS LAB</strong><small>SERVER ENGINE EDITION</small></span>
-      </a>
-      <div class="top-actions">
-        <span id="serverBadge" class="status-pill pending"><i></i><span>서버 확인 중</span></span>
-        <button id="installBtn" class="install-btn" hidden>앱 설치</button>
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">♔</span>
+        <div class="brand-text">
+          <h1>체스 분석실 <span class="badge">v5.0</span></h1>
+          <p id="engineStatus" class="status-sub">로컬 워커 준비 중…</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="btnFlip" class="icon-btn" type="button" title="보드 뒤집기" aria-label="보드 뒤집기">⇅</button>
+        <button id="btnSettings" class="icon-btn" type="button" title="설정" aria-label="설정">⚙</button>
       </div>
     </header>
 
-    <main class="layout">
-      <section class="board-column">
-        <div class="section-heading">
-          <div><p class="eyebrow">PLAY & ANALYZE</p><h1>체스 대국</h1></div>
-          <span class="mode-tag">1 PLAYER</span>
-        </div>
-        <div class="board-frame">
-          <div class="player-strip opponent-strip">
-            <span class="avatar">♟</span><div><strong>CHESS ENGINE</strong><small id="engineSub">Render 서버 엔진</small></div><span class="thinking" id="thinkingDot" hidden>생각 중…</span>
+    <main class="workspace">
+      <section class="board-stage">
+        <div class="player-strip" id="topPlayerStrip">
+          <div class="player-info">
+            <span class="dot" id="topDot"></span>
+            <span id="topName">AI (흑)</span>
+            <span id="thinkingBadge" class="thinking hidden">생각 중…</span>
           </div>
-          <div id="board" class="chessboard" role="grid" aria-label="체스판"></div>
-          <div class="player-strip user-strip">
-            <span class="avatar user-avatar">♙</span><div><strong>YOU</strong><small id="playerSub">백 · 사용자</small></div><span class="turn-indicator" id="turnIndicator">내 차례</span>
+          <div class="captured-row" id="topCaptured"></div>
+        </div>
+
+        <div class="board-wrap">
+          <div class="eval-bar" aria-label="국면 평가 막대">
+            <div class="eval-white" id="evalWhiteBar" style="height: 50%;"></div>
+            <span class="eval-label" id="evalScoreText">0.0</span>
           </div>
+          <div id="board" class="board" role="grid" aria-label="체스판"></div>
         </div>
-        <div class="board-tools">
-          <button id="newGameBtn" class="primary-btn">새 게임</button>
-          <button id="undoBtn" class="secondary-btn">한 수 무르기</button>
-          <button id="flipBtn" class="secondary-btn">판 뒤집기</button>
-          <button id="hintBtn" class="secondary-btn hint-btn">최선의 수 힌트</button>
+
+        <div class="player-strip" id="bottomPlayerStrip">
+          <div class="player-info">
+            <span class="dot" id="bottomDot"></span>
+            <span id="bottomName">나 (백)</span>
+          </div>
+          <div class="captured-row" id="bottomCaptured"></div>
         </div>
-        <p id="gameStatus" class="game-status" aria-live="polite">백 차례입니다. 말을 선택해 이동하세요.</p>
+
+        <div id="gameBanner" class="game-banner hidden" role="status">
+          <span id="gameBannerText"></span>
+          <button id="btnBannerNew" class="btn primary small" type="button">새 대국</button>
+        </div>
       </section>
 
-      <aside class="side-column">
-        <section class="panel setup-panel">
-          <div class="panel-title"><div><p class="eyebrow">NEW MATCH</p><h2>대국 설정</h2></div><span class="panel-icon">⚙</span></div>
-          <div class="settings-grid">
-            <label>내 색상
-              <select id="sideSelect"><option value="w">백으로 플레이</option><option value="b">흑으로 플레이</option></select>
-            </label>
-            <label>엔진 레벨
-              <select id="levelSelect">
-                <option value="1">레벨 1 · 쉬움</option>
-                <option value="2">레벨 2</option>
-                <option value="3" selected>레벨 3 · 보통</option>
-                <option value="4">레벨 4</option>
-                <option value="5">레벨 5 · 어려움</option>
-                <option value="6">레벨 6</option>
-                <option value="7">레벨 7 · 최상</option>
-              </select>
-            </label>
-            <label>분석 시간
-              <select id="timeSelect"><option value="1000">1초</option><option value="2000" selected>2초</option><option value="3500">3.5초</option><option value="6000">6초</option></select>
-            </label>
-            <label class="check-label"><input id="bookToggle" type="checkbox" checked> 오프닝 북 사용</label>
+      <aside class="side-panel">
+        <div class="card">
+          <div class="card-row space-between">
+            <label for="levelSelect" class="field-label">AI 난이도</label>
+            <span id="levelElo" class="pill">~1700</span>
           </div>
-          <p class="help-text">레벨은 엔진 자체 난이도 설정이며 정확한 Elo를 보장하지 않습니다. Render 무료 서버는 첫 요청 시 깨어나는 데 시간이 걸릴 수 있습니다.</p>
-        </section>
+          <select id="levelSelect" class="select"></select>
+          <p id="levelDesc" class="muted-note"></p>
 
-        <section class="panel analysis-panel">
-          <div class="panel-title"><div><p class="eyebrow">REMOTE ANALYSIS</p><h2>엔진 분석</h2></div><span class="live-label"><i></i> REMOTE</span></div>
-          <div id="analysisState" class="analysis-empty">아직 분석 결과가 없습니다.<br><span>내 차례에 힌트를 요청하거나 엔진의 수를 기다리세요.</span></div>
-          <div id="analysisResult" hidden>
-            <div class="best-move-row"><div><small>추천 수</small><strong id="bestMove">—</strong></div><div class="eval-box"><small>평가 점수</small><strong id="bestScore">—</strong></div></div>
-            <div class="analysis-meta" id="analysisMeta">—</div>
-            <div class="pv-list" id="pvList"></div>
+          <div class="seg-group" role="group" aria-label="플레이 색상">
+            <button class="seg-btn active" data-side="w" type="button">백으로 두기</button>
+            <button class="seg-btn" data-side="b" type="button">흑으로 두기</button>
+            <button class="seg-btn" data-side="r" type="button">랜덤</button>
           </div>
-          <button id="analyzeBtn" class="analysis-btn">현재 포지션 분석</button>
-        </section>
 
-        <section class="panel moves-panel">
-          <div class="panel-title"><div><p class="eyebrow">GAME RECORD</p><h2>기보</h2></div><span class="move-count" id="moveCount">0 PLY</span></div>
-          <div id="moveList" class="move-list"><p class="empty-moves">첫 수를 기다리는 중</p></div>
-        </section>
-        <div class="footnote"><span>♔</span> 엔진 계산은 Render 서버에서 실행됩니다. 이 기기에서는 체스판과 규칙 처리만 수행합니다.</div>
+          <div class="action-grid">
+            <button id="btnNew" class="btn primary" type="button">새 대국</button>
+            <button id="btnUndo" class="btn" type="button">무르기</button>
+            <button id="btnHint" class="btn" type="button">힌트</button>
+            <button id="btnCopyPgn" class="btn" type="button">PGN 복사</button>
+          </div>
+        </div>
+
+        <div class="card engine-card">
+          <div class="card-row space-between">
+            <span class="field-label">엔진 분석</span>
+            <span id="engineModePill" class="pill pill-local">로컬 v5</span>
+          </div>
+          <div class="stats-grid">
+            <div class="stat"><span class="k">깊이</span><span class="v" id="statDepth">-</span></div>
+            <div class="stat"><span class="k">노드</span><span class="v" id="statNodes">-</span></div>
+            <div class="stat"><span class="k">속도</span><span class="v" id="statNps">-</span></div>
+            <div class="stat"><span class="k">시간</span><span class="v" id="statTime">-</span></div>
+          </div>
+          <div id="bookLine" class="book-line hidden"></div>
+          <div id="pvLine" class="pv-line">수를 두면 v5.0 엔진 분석 라인이 표시됩니다.</div>
+        </div>
+
+        <div class="card moves-card">
+          <div class="card-row space-between">
+            <span class="field-label">기보</span>
+            <span id="turnPill" class="pill">백 차례</span>
+          </div>
+          <div id="moveList" class="move-list"></div>
+        </div>
       </aside>
     </main>
-    <footer class="footer">CHESS ENGINE LAB <span>·</span> PWA 1.0 <span>·</span> Offline-ready UI</footer>
   </div>
-  <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="/app.js"></script>
+
+  <!-- Promotion Modal -->
+  <div id="promoModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="프로모션 선택">
+    <div class="modal-card promo-card">
+      <h2>프로모션 기물 선택</h2>
+      <div id="promoChoices" class="promo-choices"></div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="설정">
+    <div class="modal-card">
+      <div class="card-row space-between">
+        <h2>설정</h2>
+        <button id="btnCloseSettings" class="icon-btn" type="button" aria-label="닫기">✕</button>
+      </div>
+
+      <div class="setting-item">
+        <label class="toggle-row">
+          <span>합법 수 점 표시</span>
+          <input id="optLegal" type="checkbox" checked />
+        </label>
+      </div>
+      <div class="setting-item">
+        <label class="toggle-row">
+          <span>오프닝 북 사용</span>
+          <input id="optBook" type="checkbox" checked />
+        </label>
+      </div>
+      <div class="setting-item">
+        <label class="toggle-row">
+          <span>효과음 사용</span>
+          <input id="optSound" type="checkbox" checked />
+        </label>
+      </div>
+      <div class="setting-item">
+        <label for="optSupabaseUrl" class="field-label">Supabase 엔진 URL (선택)</label>
+        <input id="optSupabaseUrl" class="text-input" type="url" placeholder="https://xxx.supabase.co/functions/v1/chess-engine" />
+        <p class="muted-note">비워 두면 오프라인 로컬 Web Worker(v5.0)로 구동됩니다. 서버 오류 시 자동 폴백됩니다.</p>
+      </div>
+
+      <div class="modal-actions">
+        <button id="btnSaveSettings" class="btn primary" type="button">저장</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script src="./engine.js"></script>
+  <script src="./app.js"></script>
 </body>
 </html>
