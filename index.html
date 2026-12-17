@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1020">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Chess Lab">
+  <meta name="description" content="서버 기반 체스 엔진과 함께하는 체스 PWA">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icons/icon-192.png">
+  <link rel="icon" href="/icons/icon-192.png">
+  <link rel="stylesheet" href="/styles.css">
+  <title>Chess Engine Lab</title>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Chess Lab 홈">
+        <span class="brand-mark">♔</span>
+        <span><strong>CHESS LAB</strong><small>SERVER ENGINE EDITION</small></span>
+      </a>
+      <div class="top-actions">
+        <span id="serverBadge" class="status-pill pending"><i></i><span>서버 확인 중</span></span>
+        <button id="installBtn" class="install-btn" hidden>앱 설치</button>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="board-column">
+        <div class="section-heading">
+          <div><p class="eyebrow">PLAY & ANALYZE</p><h1>체스 대국</h1></div>
+          <span class="mode-tag">1 PLAYER</span>
+        </div>
+        <div class="board-frame">
+          <div class="player-strip opponent-strip">
+            <span class="avatar">♟</span><div><strong>CHESS ENGINE</strong><small id="engineSub">Render 서버 엔진</small></div><span class="thinking" id="thinkingDot" hidden>생각 중…</span>
+          </div>
+          <div id="board" class="chessboard" role="grid" aria-label="체스판"></div>
+          <div class="player-strip user-strip">
+            <span class="avatar user-avatar">♙</span><div><strong>YOU</strong><small id="playerSub">백 · 사용자</small></div><span class="turn-indicator" id="turnIndicator">내 차례</span>
+          </div>
+        </div>
+        <div class="board-tools">
+          <button id="newGameBtn" class="primary-btn">새 게임</button>
+          <button id="undoBtn" class="secondary-btn">한 수 무르기</button>
+          <button id="flipBtn" class="secondary-btn">판 뒤집기</button>
+          <button id="hintBtn" class="secondary-btn hint-btn">최선의 수 힌트</button>
+        </div>
+        <p id="gameStatus" class="game-status" aria-live="polite">백 차례입니다. 말을 선택해 이동하세요.</p>
+      </section>
+
+      <aside class="side-column">
+        <section class="panel setup-panel">
+          <div class="panel-title"><div><p class="eyebrow">NEW MATCH</p><h2>대국 설정</h2></div><span class="panel-icon">⚙</span></div>
+          <div class="settings-grid">
+            <label>내 색상
+              <select id="sideSelect"><option value="w">백으로 플레이</option><option value="b">흑으로 플레이</option></select>
+            </label>
+            <label>엔진 레벨
+              <select id="levelSelect">
+                <option value="1">레벨 1 · 쉬움</option>
+                <option value="2">레벨 2</option>
+                <option value="3" selected>레벨 3 · 보통</option>
+                <option value="4">레벨 4</option>
+                <option value="5">레벨 5 · 어려움</option>
+                <option value="6">레벨 6</option>
+                <option value="7">레벨 7 · 최상</option>
+              </select>
+            </label>
+            <label>분석 시간
+              <select id="timeSelect"><option value="1000">1초</option><option value="2000" selected>2초</option><option value="3500">3.5초</option><option value="6000">6초</option></select>
+            </label>
+            <label class="check-label"><input id="bookToggle" type="checkbox" checked> 오프닝 북 사용</label>
+          </div>
+          <p class="help-text">레벨은 엔진 자체 난이도 설정이며 정확한 Elo를 보장하지 않습니다. Render 무료 서버는 첫 요청 시 깨어나는 데 시간이 걸릴 수 있습니다.</p>
+        </section>
+
+        <section class="panel analysis-panel">
+          <div class="panel-title"><div><p class="eyebrow">REMOTE ANALYSIS</p><h2>엔진 분석</h2></div><span class="live-label"><i></i> REMOTE</span></div>
+          <div id="analysisState" class="analysis-empty">아직 분석 결과가 없습니다.<br><span>내 차례에 힌트를 요청하거나 엔진의 수를 기다리세요.</span></div>
+          <div id="analysisResult" hidden>
+            <div class="best-move-row"><div><small>추천 수</small><strong id="bestMove">—</strong></div><div class="eval-box"><small>평가 점수</small><strong id="bestScore">—</strong></div></div>
+            <div class="analysis-meta" id="analysisMeta">—</div>
+            <div class="pv-list" id="pvList"></div>
+          </div>
+          <button id="analyzeBtn" class="analysis-btn">현재 포지션 분석</button>
+        </section>
+
+        <section class="panel moves-panel">
+          <div class="panel-title"><div><p class="eyebrow">GAME RECORD</p><h2>기보</h2></div><span class="move-count" id="moveCount">0 PLY</span></div>
+          <div id="moveList" class="move-list"><p class="empty-moves">첫 수를 기다리는 중</p></div>
+        </section>
+        <div class="footnote"><span>♔</span> 엔진 계산은 Render 서버에서 실행됩니다. 이 기기에서는 체스판과 규칙 처리만 수행합니다.</div>
+      </aside>
+    </main>
+    <footer class="footer">CHESS ENGINE LAB <span>·</span> PWA 1.0 <span>·</span> Offline-ready UI</footer>
+  </div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

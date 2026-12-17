@@ -1,0 +1,9 @@
+{
+  "name": "chess-engine-pwa",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node tests/chess-rules.test.js && node tests/worker.test.js"
+  }
+}
