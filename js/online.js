@@ -314,7 +314,9 @@
         r.rated && r.delta ? h('p', { class: 'sheet-text', text: `레이팅 ${r.ratings[me]} → ${r.newRatings ? r.newRatings[me] : r.ratings[me] + r.delta[me]} (${r.delta[me] >= 0 ? '+' : ''}${r.delta[me]})` }) : null);
       const actions = [{ label: '로비로', run: (close) => { close(); CS.go('online'); } }];
       if (r.seated.w && r.seated.b && !r.next) actions.push({ label: '재대결', run: (close) => { close(); this.rematch('offer'); } });
-      actions.push({ label: '게임 리뷰', tone: 'primary', run: (close) => { close(); CS.openReview('on-' + r.code); } });
+      actions.push(outcome === 'loss'
+        ? { label: '패배 원인 보기', tone: 'primary', run: (close) => { close(); CS.openReview('on-' + r.code, { focus: 'turning' }); } }
+        : { label: '게임 리뷰', tone: 'primary', run: (close) => { close(); CS.openReview('on-' + r.code); } });
       openSheet('대국 결과', h('div', {}, h('p', { class: 'result-title', text: title }), body), actions);
     }
 

@@ -4,9 +4,11 @@
  *
  *   node tests/e2e.js --app=http://127.0.0.1:8080/ --engine=http://localhost:8000/ [--online=URL] [--shots=dir] [--scale=1]
  *
- * Plays a short game vs L1 (coach on), takes a hint, resigns, runs the server game review,
- * turns on engine lines, solves a puzzle, opens a lesson, checks records and settings,
- * then reloads offline to check the service-worker cache. Fails on any page error.
+ * Plays a short game vs L1 (coach on: move badges on the board, commentary), takes a hint,
+ * resigns, runs the server game review, turns on engine lines, opens "why I lost" for a known
+ * game (losing move, commentary, predicted line played on the board), solves a puzzle, opens a
+ * lesson, checks records and settings, then reloads offline to check the service-worker cache.
+ * Fails on any page error.
  */
 'use strict';
 const { chromium } = require('playwright');
@@ -87,6 +89,8 @@ async function closeSheet(page) {
   await page.locator('#sheet-actions .btn', { hasText: '대국 시작' }).click();
   await page.waitForFunction(() => document.getElementById('sheet-layer').hidden);
   await playUci(page, 'e2e4');
+  await page.waitForFunction(() => CS.Play.g && !CS.Play.thinking && CS.Play.isUserTurn(), null, { timeout: 40000 });
+  ok((await page.locator('#main .cb-badge[data-sq="e4"]').count()) === 1, 'my move gets a badge next to the piece (e4): ' + (await page.locator('#main .cb-badge[data-sq="e4"]').textContent().catch(() => '-')));
   for (let i = 0; i < 7; i++) {
     await page.waitForFunction(() => CS.Play.g && (CS.Play.g.over || (!CS.Play.thinking && CS.Play.isUserTurn())), null, { timeout: 40000 });
     if (await page.evaluate(() => CS.Play.g.over)) break;
@@ -101,7 +105,18 @@ async function closeSheet(page) {
   const g = await page.evaluate(() => ({ n: CS.Play.g.ucis.length, coach: Object.keys(CS.Play.g.coach).length, evals: Object.keys(CS.Play.g.evals).length }));
   ok(g.n >= 10, `game has ${g.n} plies`);
   ok(g.coach >= 3, `coach graded ${g.coach} of my moves`);
-  ok(await page.locator('#main .coach-card .badge').isVisible(), 'coach card shows a move badge');
+  ok(await page.locator('#main .coach-card .badge:not(.mini)').isVisible(), 'coach card shows a move badge');
+  const onBoard = await page.evaluate(() => {
+    const g = CS.Play.g, n = g.ucis.length;
+    const els = Array.from(document.querySelectorAll('#main .cb-badge'));
+    const last = [g.ucis[n - 1], g.ucis[n - 2]].filter(Boolean).map((u) => u.slice(2, 4));
+    return { n: els.length, ok: els.every((e) => last.includes(e.dataset.sq)), list: els.map((e) => e.dataset.sq + ' ' + e.textContent) };
+  });
+  ok(onBoard.n >= 1 && onBoard.n <= 2 && onBoard.ok, `board badges on the last moves: ${onBoard.list.join(', ')}`);
+  const note = (await page.locator('#main .coach-card .coach-note').textContent()) || '';
+  ok(note.length > 6, 'coach explains my move: ' + note);
+  const aiNote = await page.locator('#main .coach-card .coach-ai').textContent().catch(() => '');
+  ok(/AI의 수/.test(aiNote), 'coach describes the AI move: ' + aiNote);
   ok((await page.locator('#main .movelist .mv').count()) === g.n, 'move list matches the game');
   await shot(page, '02-play');
 
@@ -114,12 +129,14 @@ async function closeSheet(page) {
   await page.locator('#main [data-act="resign"]').click();
   await page.locator('#sheet-actions .btn', { hasText: '기권' }).click();
   await page.waitForSelector('#sheet-layer.open .result-score');
+  ok(await page.locator('#sheet-layer .result-turn').isVisible(), 'result sheet after a loss: ' + (await page.locator('#sheet-layer .result-turn').textContent()));
   await shot(page, '03-result');
-  await page.locator('#sheet-actions .btn', { hasText: '게임 리뷰' }).click();
+  await page.locator('#sheet-actions .btn', { hasText: '패배 원인 보기' }).click();
   await page.waitForSelector('#main .view.analysis');
   const t0 = Date.now();
   await page.waitForFunction(() => /%/.test((document.querySelector('#main .acc-val') || {}).textContent || ''), null, { timeout: 90000 });
   ok(true, `review finished in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+  ok(await page.locator('#main .turn-card .turn-title').isVisible(), 'review explains the result: ' + (await page.locator('#main .turn-card').textContent()).slice(0, 80));
   const acc = await page.locator('#main .acc-val').allTextContents();
   ok(acc.length === 2, 'accuracy for both sides: ' + acc.join(' / '));
   ok(await page.locator('#main .eval-graph').isVisible(), 'eval graph shown');
@@ -133,6 +150,47 @@ async function closeSheet(page) {
   await page.keyboard.press('Home');
   await page.waitForFunction(() => document.querySelectorAll('#main .engine-card .line').length > 0, null, { timeout: 20000 });
   await shot(page, '05-analysis');
+
+  console.log('why I lost: losing move, commentary, predicted line');
+  // a known game: 3...Nf6?? loses to Qxf7# (the user played Black)
+  await page.evaluate(() => CS.records.add({
+    id: 'e2e-scholar', mode: 'ai', date: Date.now(), userColor: 'b', level: 1, levelLabel: '입문', levelElo: 400,
+    result: '1-0', reason: 'checkmate', outcome: 'loss', startFen: CS.R.START_FEN,
+    ucis: ['e2e4', 'e7e5', 'f1c4', 'b8c6', 'd1h5', 'g8f6', 'h5f7'], sans: ['e4', 'e5', 'Bc4', 'Nc6', 'Qh5', 'Nf6', 'Qxf7#'],
+    tc: 'none', hints: 0, undos: 0, coachAcc: null,
+  }));
+  await page.evaluate(() => CS.openReview('e2e-scholar', { focus: 'turning' }));
+  await page.waitForFunction(() => { const c = document.querySelector('#main .turn-card'); return c && !c.hidden && c.querySelector('.turn-steps'); }, null, { timeout: 90000 });
+  await page.waitForFunction(() => CS.Analysis.A.review && CS.Analysis.A.review.turn && (CS.Analysis.A.review.turn.deep || !CS.Analysis.refineRun), null, { timeout: 30000 });
+  const why = await page.evaluate(() => ({
+    title: document.querySelector('#main .turn-title').textContent,
+    move: document.querySelector('#main .turn-san').textContent,
+    note: (document.querySelector('#main .turn-card .review-note') || {}).textContent || '',
+    steps: Array.from(document.querySelectorAll('#main .turn-steps .step')).map((e) => e.textContent),
+    outcome: (document.querySelector('#main .turn-outcome') || {}).textContent || '',
+    cursor: CS.Analysis.A.cursor,
+    badges: Array.from(document.querySelectorAll('#main .cb-badge')).map((e) => e.dataset.sq + ' ' + e.textContent),
+    arrows: Array.from(document.querySelectorAll('#main .cb-arrows line')).map((l) => l.getAttribute('stroke')),
+    current: (document.querySelector('#main .review-card .review-note') || {}).textContent || '',
+  }));
+  ok(why.title === '패배 원인', 'losing-move card: ' + why.title);
+  ok(why.move === '3... Nf6', 'losing move found: ' + why.move);
+  ok(why.cursor === 6, 'review opens at the losing move');
+  ok(why.badges.includes('f6 ??'), 'its badge sits next to the knight: ' + why.badges.join(', '));
+  ok(/Qxf7#/.test(why.note) && /체크메이트/.test(why.note), 'commentary explains why: ' + why.note);
+  ok(why.current.length > 6, 'current move has commentary: ' + why.current);
+  ok(why.steps.length >= 1 && /Qxf7#/.test(why.steps[0]) && /체크메이트/.test(why.steps[0]), 'predicted continuation, move by move: ' + why.steps.join(' | '));
+  ok(/체크메이트/.test(why.outcome), 'predicted outcome: ' + why.outcome);
+  ok(why.arrows.includes('#15803d') && why.arrows.includes('#dc2626'), 'better move (green) and the threat (red) on the board');
+  await shot(page, '05b-why-lost');
+  await page.locator('#main [data-turn="better"]').click();
+  await page.waitForFunction(() => { const c = document.querySelector('#main .board-caption'); return c && !c.hidden && /더 좋은 수 [1-9]/.test(c.textContent); }, null, { timeout: 8000 });
+  ok(true, 'better line plays on the board with a caption: ' + (await page.locator('#main .board-caption').textContent()));
+  ok((await page.locator('#main .turn-steps .step.cur').count()) === 1, 'the step on the board is marked in the list');
+  await shot(page, '05c-better-line');
+  await page.locator('#main .info-card .btn', { hasText: '원래 기보로 돌아가기' }).click();
+  ok(await page.evaluate(() => CS.Analysis.onMain(CS.Analysis.A.ucis.length) && !CS.Analysis.auto), 'back to the game');
+  await page.evaluate(() => CS.records.remove('e2e-scholar'));
 
   console.log('puzzle');
   await page.locator('.tab[data-view="puzzles"]').click();

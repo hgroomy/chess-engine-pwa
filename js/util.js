@@ -112,6 +112,67 @@
     return { cls, loss: Math.round(loss * 10) / 10, acc: Math.round(acc * 10) / 10, before, after };
   }
 
+  /**
+   * A game lost off the board (resigned, flagged, left) while the loser's last evaluated position
+   * still held 40 % or more: { pct } (the loser's win %), else null. loser: 'w' | 'b'.
+   */
+  function lostOffBoard(evals, reason, loser) {
+    if (!loser || !evals || !['resign', 'timeout', 'abandon'].includes(reason)) return null;
+    for (let k = evals.length - 1; k >= 0; k--) {
+      if (!evals[k]) continue;
+      const w = winPct(evals[k]);
+      const pct = Math.round(loser === 'w' ? w : 100 - w);
+      return pct >= 40 ? { pct } : null;
+    }
+    return null;
+  }
+
+  /**
+   * The move that decided a game ("why did I lose?").
+   * evals: White-POV evals of positions 0..n (null where unknown); firstWhite: White made the
+   * first move; loser: 'w' | 'b', or null for a draw or an unknown result.
+   * With a loser: the loser's moves after the last position where the loser still stood at 40 %
+   * or better are searched for the largest loss of winning chances, first among the moves played
+   * while the game was still open (25 % or better). When none of those lost 8 points or more,
+   * the game was lost gradually (or on time, or by resignation): the largest loss of the whole
+   * game is returned with decisive: false. With no loser: the largest loss by either side.
+   * Returns null without evals, else
+   *   { ply, white (the mover), before, after (the mover's win %), drop, decisive }.
+   */
+  function turningPoint(evals, firstWhite, loser) {
+    const n = (evals ? evals.length : 0) - 1;
+    const pct = (k, white) => (evals[k] ? (white ? winPct(evals[k]) : 100 - winPct(evals[k])) : null);
+    const moverWhite = (k) => firstWhite === ((k - 1) % 2 === 0);
+    const biggest = (white, from, minBefore) => {
+      let top = null;
+      for (let k = Math.max(1, from); k <= n; k++) {
+        if (white !== null && moverWhite(k) !== white) continue;
+        const w = moverWhite(k);
+        const b = pct(k - 1, w), a = pct(k, w);
+        if (b === null || a === null || b < minBefore) continue;
+        if (!top || b - a > top.drop) top = { ply: k, white: w, before: b, after: a, drop: b - a };
+      }
+      return top;
+    };
+    const round = (t, decisive) => (t ? Object.assign(t, {
+      before: Math.round(t.before), after: Math.round(t.after), drop: Math.round(t.drop * 10) / 10, decisive,
+    }) : null);
+    if (n < 1) return null;
+    if (!loser) {
+      const t = biggest(null, 1, 0);
+      return round(t, !!t && t.drop >= 10);
+    }
+    const white = loser === 'w';
+    let last = -1;   // the last position where the loser still stood at 40 % or better
+    for (let k = n; k >= 0; k--) { const w = pct(k, white); if (w !== null && w >= 40) { last = k; break; } }
+    const from = last + 1;
+    const open = biggest(white, from, 25);
+    if (open && open.drop >= 8) return round(open, true);
+    const late = biggest(white, from, 0);
+    if (late && late.drop >= 8) return round(late, true);
+    return round(biggest(white, 1, 0), false);
+  }
+
   function fmtEval(ev, povWhite = true) {
     if (!ev) return '…';
     if (ev.mate !== null && ev.mate !== undefined) {
@@ -281,7 +342,7 @@
   }
 
   Object.assign(CS, {
-    h, $, $$, esc, store, MATE_CP, evalCp, winPct, moveAccuracy, gameAccuracy, CLASSES, classify,
+    h, $, $$, esc, store, MATE_CP, evalCp, winPct, moveAccuracy, gameAccuracy, CLASSES, classify, turningPoint, lostOffBoard,
     fmtEval, fmtClock, fmtDate, Sound, toast, hideToast, openSheet, closeSheet, confirmSheet, copyText, shareOrCopy,
   });
 })(typeof globalThis !== 'undefined' ? globalThis : this);

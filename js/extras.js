@@ -460,6 +460,7 @@
       toggle('autoQueen', '항상 퀸으로 승급', rerender),
       h('h3', { text: '대국' }),
       toggle('coach', '코치 (내 수 평가)', rerender),
+      toggle('boardBadges', '판 위에 수 평가 표시 (기물 옆 아이콘)', rerender),
       toggle('evalBar', '평가 막대 표시 (대국 중)', rerender),
       toggle('sound', '효과음', () => { CS.Sound.enabled = s.sound; }),
       h('h3', { text: '데이터' }),

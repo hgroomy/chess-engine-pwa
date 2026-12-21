@@ -7,7 +7,7 @@
  * VERSION is stamped by tools/build-pwa.js from a hash of every asset below, so any change
  * to the site produces a new worker, which the app offers as an update.
  */
-const VERSION = '5.1.0-c212f44867';
+const VERSION = '5.1.0-29c0d5c50c';
 const CACHE = 'chess-studio-' + VERSION;
 const ASSETS = [
   './',
@@ -17,6 +17,7 @@ const ASSETS = [
   './js/chess-rules.js',
   './js/pieces.js',
   './js/util.js',
+  './js/commentary.js',
   './js/board.js',
   './js/engine-client.js',
   './js/openings.js',

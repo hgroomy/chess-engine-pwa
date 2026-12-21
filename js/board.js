@@ -43,7 +43,8 @@
       this.lastMove = null;
       this.checkSq = -1;
       this.arrows = [];
-      this.badge = null;
+      this.badges = [];
+      this.badgeEls = new Map();    // key → element, kept while the badge stays the same
       this.highlights = new Set();
       this.drag = null;
       this.pendingPromo = null;
@@ -121,7 +122,7 @@
       this._layoutSquares();
       for (const pc of this.pieces) this._place(pc.el, pc.i);
       this._drawArrows();
-      this._drawBadge();
+      this._drawBadges();
       requestAnimationFrame(() => requestAnimationFrame(() => this.el.classList.remove('cb-noanim')));
     }
 
@@ -291,23 +292,42 @@
       }
     }
 
-    /** badge: { square, text, cls } — move quality icon on a square corner */
-    setBadge(b) {
-      this.badge = b && nameIdx(b.square) >= 0 ? b : null;
-      this._drawBadge();
+    /**
+     * badges: [{ square, text, cls, title? }] — move quality icons on the corner of a square
+     * (next to the piece that moved there). A badge that stays the same keeps its element, so
+     * only new badges pop in.
+     */
+    setBadges(list) {
+      this.badges = (list || []).filter((b) => b && nameIdx(b.square) >= 0);
+      this._drawBadges();
     }
 
-    _drawBadge() {
-      if (this.badgeEl) { this.badgeEl.remove(); this.badgeEl = null; }
-      if (!this.badge) return;
-      const el = document.createElement('div');
-      el.className = 'cb-badge ' + (this.badge.cls || '');
-      el.textContent = this.badge.text || '';
-      const [x, y] = this._iToXY(nameIdx(this.badge.square));
-      el.style.left = `calc(${(x + 1) * 12.5}% - 2.6%)`;
-      el.style.top = `calc(${y * 12.5}% - 1.4%)`;
-      this.pcLayer.appendChild(el);
-      this.badgeEl = el;
+    /** One badge (or none): the review's current move. */
+    setBadge(b) { this.setBadges(b ? [b] : []); }
+
+    _drawBadges() {
+      const keep = new Map();
+      for (const b of this.badges) {
+        const key = [b.square, b.text, b.cls, b.title || ''].join('|');
+        if (keep.has(key)) continue;
+        let el = this.badgeEls.get(key);
+        if (el) this.badgeEls.delete(key);
+        else {
+          el = document.createElement('div');
+          el.className = 'cb-badge ' + (b.cls || '');
+          el.textContent = b.text || '';
+          el.dataset.sq = b.square;
+          if (b.title) { el.title = b.title; el.setAttribute('aria-label', b.title); }
+          this.pcLayer.appendChild(el);
+        }
+        keep.set(key, el);
+        // top-right corner of the square, kept inside the board on the edge files and ranks
+        const [x, y] = this._iToXY(nameIdx(b.square));
+        el.style.left = Math.min(94.6, (x + 1) * 12.5 - 2.6) + '%';
+        el.style.top = Math.max(0, y * 12.5 - 1.4) + '%';
+      }
+      for (const el of this.badgeEls.values()) el.remove();
+      this.badgeEls = keep;
     }
 
     // ---------------------------------------------------------------- input

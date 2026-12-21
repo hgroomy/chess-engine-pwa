@@ -47,7 +47,7 @@
   const DEFAULTS = {
     endpoint: DEFAULT_ENDPOINT, apiKey: '', theme: 'auto', boardTheme: 'green',
     coords: true, animation: true, sound: true, showLegal: true, autoQueen: false,
-    coach: true, evalBar: true, level: 4, color: 'w', time: 'none',
+    coach: true, boardBadges: true, evalBar: true, level: 4, color: 'w', time: 'none',
     mode: 'ai', localOrient: 'fixed', localNames: { w: '', b: '' }, onlineEndpoint: '',
   };
   const settings = Object.assign({}, DEFAULTS, store.get('cs5.settings', {}));
@@ -206,7 +206,7 @@
       }
       const cls = opts.classes && opts.classes[ply];
       const meta = cls ? CS.CLASSES[cls] : null;
-      const mv = h('button', { type: 'button', class: 'mv' + (opts.current === ply ? ' cur' : '') + (meta ? ' t-' + meta.tone : ''), 'data-ply': ply },
+      const mv = h('button', { type: 'button', class: 'mv' + (opts.current === ply ? ' cur' : '') + (meta ? ' t-' + meta.tone : '') + (opts.mark === ply ? ' turn' : ''), 'data-ply': ply },
         san, meta && cls !== 'book' && cls !== 'good' && cls !== 'excellent' && cls !== 'forced' ? h('span', { class: 'msym', text: meta.sym }) : null);
       if (opts.onClick) mv.addEventListener('click', () => opts.onClick(ply));
       row.appendChild(mv);
@@ -215,6 +215,20 @@
     });
     if (!sans.length) list.appendChild(h('div', { class: 'muted small pad', text: opts.empty || '아직 둔 수가 없습니다.' }));
     return list;
+  };
+
+  /** "23. Qxb2" / "23... Qxb2": the move of ply k (1-based) with its move number. */
+  CS.moveLabel = function moveLabel(startFen, ply, san) {
+    const start = new R.Position(startFen);
+    const offset = start.side === R.WHITE ? 0 : 1;
+    const num = start.fullmove + Math.floor((ply - 1 + offset) / 2);
+    return (ply - 1 + offset) % 2 === 0 ? `${num}. ${san}` : `${num}... ${san}`;
+  };
+
+  /** Piece code on a square ('e4') of a position, 0 when empty. */
+  CS.pieceAt = function pieceAt(pos, name) {
+    const f = name.charCodeAt(0) - 97, r = name.charCodeAt(1) - 49;
+    return f >= 0 && f < 8 && r >= 0 && r < 8 ? pos.sq[(r << 4) | f] || 0 : 0;
   };
 
   // ------------------------------------------------------------------ records
@@ -323,6 +337,7 @@
     load() {
       const g = store.get('cs5.game', null);
       if (!g || g.v !== 5 || !Array.isArray(g.ucis)) return;
+      if (!g.aiCoach) g.aiCoach = {};
       this.g = g;
       this.rebuild();
       if (g.clock && !g.over) g.clock.turnStart = Date.now();
@@ -370,7 +385,7 @@
         names: local ? { w: cleanLocalName(opts.names && opts.names.w, '백'), b: cleanLocalName(opts.names && opts.names.b, '흑') } : null,
         orient: local ? (['fixed', 'auto', 'face'].includes(opts.orient) ? opts.orient : 'fixed') : null,
         tc: tc.id, clock: tc.base ? { w: tc.base, b: tc.base, inc: tc.inc, turnStart: Date.now() } : null,
-        evals: {}, best: {}, pv: {}, coach: {}, over: false, result: null, reason: null, hints: 0, undos: 0,
+        evals: {}, best: {}, pv: {}, coach: {}, aiCoach: {}, over: false, result: null, reason: null, hints: 0, undos: 0,
       };
       if (!local && (startFen === R.START_FEN || startPos.key() === new R.Position(R.START_FEN).key())) this.g.evals[0] = { cp: 25, mate: null, depth: 0 };
       this.pos = startPos;
@@ -489,7 +504,13 @@
         // coach data for the user's last move and the position after the AI move
         if (data.eval) g.evals[ply] = data.eval;
         if (data.engineBest) g.best[ply] = data.engineBest;
+        const top = data.lines && data.lines[0];
+        if (top && Array.isArray(top.pv) && top.pv.length) g.pv[ply] = top.pv.slice(0, 16);
         this.coachUserMove(ply);
+        // the user's move is graded now: show it on the board while the AI "thinks"
+        this.renderBadges();
+        this.renderCoach();
+        this.renderMoves();
         // natural pacing: very fast replies feel robotic at human levels
         const lv = this.level();
         const minMs = g.clock ? 0 : (lv.kind === 'human' ? 450 + Math.random() * 500 : 250);
@@ -503,6 +524,7 @@
         if (data.evalAfter) g.evals[after] = data.evalAfter;
         if (data.replyBest) g.best[after] = data.replyBest;
         if (data.replyPv) g.pv[after] = data.replyPv;
+        this.coachAiMove(after);
         this.save();
         this.render(false);
       } catch (e) {
@@ -534,7 +556,46 @@
         const bm = prev.parseUci(best);
         if (bm) bestSan = prev.san(bm, legal);
       }
-      g.coach[ply] = { cls: c.cls, loss: c.loss, acc: c.acc, best, bestSan, before, after };
+      let note = '';
+      try {
+        const op = c.cls === 'book' ? Book.find(R, g.startFen, g.ucis.slice(0, ply)) : null;
+        note = CS.Commentary.explainMove({
+          before: prev, uci: g.ucis[ply - 1], cls: c.cls, evBefore: before, evAfter: after,
+          best, bestPv: g.pv[ply - 1] || null, replyPv: g.pv[ply] || null, opening: op ? op.ko : null,
+        });
+      } catch (e) { note = ''; }
+      g.coach[ply] = { cls: c.cls, loss: c.loss, acc: c.acc, best, bestSan, before, after, note };
+    },
+
+    /** Grade the AI's move at ply (its badge and list mark; kept apart from the user's accuracy). */
+    coachAiMove(ply) {
+      const g = this.g;
+      const before = g.evals[ply - 1], after = g.evals[ply];
+      if (ply < 1 || ply !== g.ucis.length || !before || !after) return;
+      const prev = this.pos.clone();
+      prev.undo();
+      const white = prev.side === R.WHITE;
+      const book = ply <= 24 && Book.isBookPosition(R, this.pos);
+      const c = CS.classify(before, after, white, { best: g.best[ply - 1] || null, played: g.ucis[ply - 1], book, forced: prev.moves().length === 1 });
+      if (!g.aiCoach) g.aiCoach = {};
+      g.aiCoach[ply] = { cls: c.cls, loss: c.loss };
+    },
+
+    /** The move that lost the game for the user, from the coach's evaluations (null if unknown). */
+    turningPoint() {
+      const g = this.g;
+      if (!g || g.mode === 'local') return null;
+      const n = g.ucis.length;
+      const evals = [];
+      for (let k = 0; k <= n; k++) evals.push(g.evals[k] || null);
+      const firstWhite = new R.Position(g.startFen).side === R.WHITE;
+      const tp = CS.turningPoint(evals, firstWhite, g.userColor);
+      if (!tp) return null;
+      const c = g.coach[tp.ply];
+      return Object.assign(tp, {
+        label: CS.moveLabel(g.startFen, tp.ply, g.sans[tp.ply - 1]), cls: c ? c.cls : null, note: c && c.note ? c.note : '',
+        bestSan: c && c.bestSan ? CS.moveLabel(g.startFen, tp.ply, c.bestSan) : null,
+      });
     },
 
     finish(result, reason, fromMove) {
@@ -600,11 +661,45 @@
         h('div', { class: 'result-score ' + outcome, text: g.result.replace('1/2-1/2', '½-½') }),
         h('p', { class: 'sheet-text', text: `${CS.REASON_TEXT[g.reason] || g.reason} · 상대: ${lv.label} (${lv.elo})` }),
         acc !== null ? h('p', { class: 'sheet-text', text: `코치 추정 정확도: ${acc}% · ${Math.ceil(g.sans.length / 2)}수` }) : null,
+        outcome === 'loss' ? this.lossSummaryEl() : null,
         outcome === 'win' && g.level < 12 ? h('p', { class: 'sheet-text small muted', text: `다음 단계(${CS.levelById(g.level + 1).label})에 도전해 보세요!` }) : null);
       openSheet('대국 결과', body, [
         { label: '새 게임', run: (close) => { close(); setTimeout(() => this.openNewGame(), 240); } },
-        { label: '게임 리뷰', tone: 'primary', run: (close) => { close(); CS.openReview(g.id); } },
+        outcome === 'loss'
+          ? { label: '패배 원인 보기', tone: 'primary', run: (close) => { close(); CS.openReview(g.id, { focus: 'turning' }); } }
+          : { label: '게임 리뷰', tone: 'primary', run: (close) => { close(); CS.openReview(g.id); } },
       ]);
+    },
+
+    /** Result sheet after a loss: the move that lost the game, from the coach's evaluations. */
+    lossSummaryEl() {
+      const tp = this.turningPoint();
+      const box = h('div', { class: 'result-turn' });
+      const g = this.g;
+      const off = g ? CS.lostOffBoard(Array.from({ length: g.ucis.length + 1 }, (x, k) => g.evals[k] || null), g.reason, g.userColor) : null;
+      if (off && (!tp || !tp.decisive)) {
+        // resigned or flagged in a game that was still open
+        const how = g.reason === 'timeout' ? '시간이 다 되어 졌지만' : g.reason === 'resign' ? '기권했지만' : '대국이 끝났지만';
+        box.appendChild(h('div', { class: 'rt-head', text: '패배 원인' }));
+        box.appendChild(h('p', { class: 'small', text: `${how} 포지션은 ${off.pct >= 65 ? '오히려 유리했습니다' : '아직 해볼 만했습니다'} (내 승률 약 ${off.pct}%).`
+          + (tp && tp.drop >= 5 ? ` 가장 아쉬운 수는 ${tp.label}입니다.` : '') }));
+        return box;
+      }
+      if (!tp || !tp.decisive) {
+        box.appendChild(h('div', { class: 'rt-head', text: '패배 원인' }));
+        box.appendChild(h('p', { class: 'small', text: tp && tp.drop >= 5
+          ? `한 번의 큰 실수보다 작은 실수가 쌓였습니다. 가장 아쉬운 수는 ${tp.label}입니다.`
+          : '결정적인 실수는 없었습니다. 리뷰에서 흐름을 확인해 보세요.' }));
+        return box;
+      }
+      const meta = tp.cls ? CS.CLASSES[tp.cls] : null;
+      box.appendChild(h('div', { class: 'rt-head' }, '패배 원인: ',
+        meta ? h('span', { class: 'badge mini t-' + meta.tone, text: meta.sym }) : null,
+        h('strong', { text: ' ' + tp.label }), meta ? ` (${meta.label})` : ''));
+      box.appendChild(h('p', { class: 'small', text: `승률 ${tp.before}% → ${tp.after}%${tp.bestSan ? ` · 더 좋은 수: ${tp.bestSan}` : ''}` }));
+      if (tp.note) box.appendChild(h('p', { class: 'small rt-note', text: tp.note }));
+      box.appendChild(h('p', { class: 'small muted', text: '이 수 이후 예상 전개는 리뷰에서 볼 수 있습니다.' }));
+      return box;
     },
 
     // ---- actions
@@ -692,6 +787,7 @@
         const k = g.ucis.length;
         g.ucis.pop(); g.sans.pop();
         delete g.coach[k]; delete g.evals[k]; delete g.best[k]; delete g.pv[k];
+        if (g.aiCoach) delete g.aiCoach[k];
       }
       this.rebuild();
       if (g.clock) g.clock.turnStart = Date.now();
@@ -779,6 +875,7 @@
       if (!g) {
         ui.board.setPosition(UI.placementOf(new R.Position(R.START_FEN)), { animate: false });
         ui.board.setMovable(null);
+        ui.board.setBadges([]);
         ui.status.innerHTML = '';
         ui.status.append(h('div', { class: 'status-line', text: '새 게임을 시작해 보세요.' }),
           h('p', { class: 'muted small', text: '입문(400)부터 Stockfish 최강(약 3500)까지 12단계 AI와 둘 수 있습니다. AI 계산은 모두 서버에서 하므로 기기가 뜨거워지지 않습니다.' }));
@@ -795,6 +892,7 @@
       const arrows = [];
       if (this.hintArrow) arrows.push(this.hintArrow);
       ui.board.setArrows(arrows);
+      this.renderBadges();
       ui.evalbar.hidden = !settings.evalBar || local;
       CS.setEvalBar(ui.evalbar, this.latestEval(), ui.board.orientation);
       this.renderStatus();
@@ -802,6 +900,29 @@
       this.renderPlayers();
       this.renderMoves();
       this.renderButtons();
+    },
+
+    /** Coach mode: a move-quality icon next to the piece that just moved, for both sides' last moves. */
+    renderBadges() {
+      const ui = this.ui, g = this.g;
+      if (!ui) return;
+      const out = [];
+      if (g && g.mode !== 'local' && g.coachOn && settings.coach && settings.boardBadges !== false) {
+        const n = g.ucis.length;
+        const firstWhite = new R.Position(g.startFen).side === R.WHITE;
+        for (let k = Math.max(1, n - 1); k <= n; k++) {
+          const c = g.coach[k] || (g.aiCoach && g.aiCoach[k]);
+          const meta = c && CS.CLASSES[c.cls];
+          if (!meta) continue;
+          const sq = g.ucis[k - 1].slice(2, 4);
+          // the piece that moved must still stand there (the reply may have taken it)
+          const p = CS.pieceAt(this.pos, sq);
+          const moverWhite = firstWhite === ((k - 1) % 2 === 0);
+          if (!p || (p < 9) !== moverWhite) continue;
+          out.push({ square: sq, text: meta.sym, cls: 't-' + meta.tone, title: `${g.sans[k - 1]} — ${meta.label}` });
+        }
+      }
+      ui.board.setBadges(out);
     },
 
     renderStatus() {
@@ -858,7 +979,9 @@
       for (let k = n; k >= Math.max(1, n - 2); k--) if (g.coach[k]) { ply = k; break; }
       if (ply < 0) {
         ui.coach.appendChild(h('div', { class: 'coach-head' }, h('span', { class: 'coach-icon', text: '🎓' }), '코치'));
-        ui.coach.appendChild(h('p', { class: 'small muted', text: this.thinking ? '수를 분석하는 중…' : '수를 두면 서버 코치가 평가해 드립니다.' }));
+        ui.coach.appendChild(h('p', { class: 'small muted', text: this.thinking ? '수를 분석하는 중…' : '수를 두면 서버 코치가 평가하고 해설해 드립니다.' }));
+        const aiEl = this.aiMoveNote();
+        if (aiEl) ui.coach.appendChild(aiEl);
         return;
       }
       const c = g.coach[ply];
@@ -878,10 +1001,29 @@
         h('span', { class: 'badge t-' + meta.tone, text: meta.sym }),
         h('strong', { text: `${san} — ${meta.label}` }),
         h('span', { class: 'coach-eval', text: CS.fmtEval(c.after) })));
-      ui.coach.appendChild(h('p', { class: 'small', text: msgs[c.cls] || '' }));
-      if (c.bestSan && ['inaccuracy', 'mistake', 'blunder', 'good'].includes(c.cls)) {
+      ui.coach.appendChild(h('p', { class: 'small coach-note', text: c.note || msgs[c.cls] || '' }));
+      if (c.bestSan && !c.note && ['inaccuracy', 'mistake', 'blunder', 'good'].includes(c.cls)) {
         ui.coach.appendChild(h('p', { class: 'small' }, '더 좋은 수: ', h('strong', { text: c.bestSan })));
       }
+      const aiEl = n > ply ? this.aiMoveNote() : null;
+      if (aiEl) ui.coach.appendChild(aiEl);
+    },
+
+    /** The AI's last move, described (what it takes, attacks or threatens); a hint when it erred. */
+    aiMoveNote() {
+      const g = this.g, n = g.ucis.length;
+      if (n < 1) return null;
+      const aiWhite = g.userColor === 'b';
+      if ((this.pos.side === R.WHITE) === aiWhite) return null;   // the last move was the user's
+      const prev = this.pos.clone();
+      prev.undo();
+      let text = '';
+      try { text = CS.Commentary.describeMove(prev, this.pos.lastMove()).text; } catch (e) { return null; }
+      const ai = g.aiCoach && g.aiCoach[n];
+      const am = ai && (ai.cls === 'mistake' || ai.cls === 'blunder') && !g.over ? CS.CLASSES[ai.cls] : null;
+      return h('div', { class: 'small coach-ai' },
+        h('span', { class: 'coach-ai-who', text: '🤖 AI의 수 ' }), h('strong', { text: g.sans[n - 1] }), ` — ${text}${/[!.]$/.test(text) ? '' : '.'}`,
+        am ? h('div', { class: 'coach-opp' }, h('span', { class: 'badge mini t-' + am.tone, text: am.sym }), ` AI가 ${am.label}했습니다. 기회를 잡아 보세요!`) : null);
     },
 
     renderPlayers() {
@@ -930,7 +1072,10 @@
       const ui = this.ui, g = this.g;
       ui.moves.innerHTML = '';
       const classes = {};
-      if (g.mode !== 'local' && g.coachOn && settings.coach) for (const [k, c] of Object.entries(g.coach)) classes[k] = c.cls;
+      if (g.mode !== 'local' && g.coachOn && settings.coach) {
+        for (const [k, c] of Object.entries(g.coach)) classes[k] = c.cls;
+        for (const [k, c] of Object.entries(g.aiCoach || {})) classes[k] = c.cls;
+      }
       const list = CS.moveListEl(g.startFen, g.sans, { classes, current: g.sans.length });
       ui.moves.appendChild(list);
       requestAnimationFrame(() => { ui.moves.scrollTop = ui.moves.scrollHeight; });

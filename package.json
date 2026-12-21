@@ -2,9 +2,9 @@
   "name": "chess-engine-pwa",
   "version": "5.1.0",
   "private": true,
-  "description": "Chess Studio PWA — 12-level server Stockfish AI, coach, game review, puzzles, lessons, 2-player and online play",
+  "description": "Chess Studio PWA — 12-level server Stockfish AI, coach with move commentary, game review with the losing move and its predicted line, puzzles, lessons, 2-player and online play",
   "scripts": {
-    "test": "node tests/rules.test.js && node tests/content.test.js && node tests/engine-client.test.js",
+    "test": "node tests/rules.test.js && node tests/content.test.js && node tests/engine-client.test.js && node tests/commentary.test.js",
     "build": "node tools/build-pwa.js --dir=.",
     "zip": "node tools/build-pwa.js --dir=. --zip=dist/chess-studio-pwa.zip",
     "serve": "python3 -m http.server 8080",
