@@ -474,7 +474,35 @@
     return (ev.cp >= 0 ? '+' : '−') + Math.abs(ev.cp / 100).toFixed(2);
   }
 
-  const api = { josa, pieceList, attackers, see, hanging, lineMaterial, materialPhrase, evalDrop, HORIZON, mateFor, describeMove, explainMove, narrate, lineSummary, NAME, VALUE };
+  /**
+   * The move to show as a hint, from the server's lines (White POV, best first). It is the first
+   * line's move, unless the side to move is clearly winning (80 % or more), that line gives
+   * material back over its next few plies, and another line the coach grades as just as good
+   * (less than 2 points of winning chances lower) keeps more: then the line keeping the most.
+   * When ahead, keeping the material is the simple way to win. E.g. after 21...Rf6 in
+   * 4r1k1/1pp1b1p1/p3Rrpp/3p4/3P4/2P2NP1/PP1N1P2/R1B3K1 w a short search can put 22.Rxe7 Rxe7
+   * first, a rook for a bishop, where Re3 or Rxf6 keep the whole extra material at about the
+   * same evaluation. Returns null when no line starts with a legal move.
+   */
+  function hintMove(before, lines) {
+    const ok = (lines || []).filter((l) => l && Array.isArray(l.pv) && l.pv[0] && before.parseUci(l.pv[0]));
+    if (!ok.length) return null;
+    const white = before.side === WHITE;
+    const mine = (l) => (white ? winPct(l) : 100 - winPct(l));
+    const top = ok[0], w0 = mine(top);
+    if (ok.length < 2 || w0 < 80 || mateFor(top, white)) return top.pv[0];
+    const net = (l) => lineMaterial(before, l.pv, white, HORIZON).net;
+    let pick = top, most = net(top);
+    if (most >= 0) return top.pv[0];
+    for (const l of ok.slice(1)) {
+      if (w0 - mine(l) >= 2 || mateFor(l, !white)) continue;
+      const n = net(l);
+      if (n > most) { pick = l; most = n; }
+    }
+    return pick.pv[0];
+  }
+
+  const api = { josa, pieceList, attackers, see, hanging, lineMaterial, materialPhrase, evalDrop, HORIZON, mateFor, describeMove, explainMove, narrate, lineSummary, hintMove, NAME, VALUE };
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root.CS) root.CS.Commentary = api;
   root.ChessCommentary = api;

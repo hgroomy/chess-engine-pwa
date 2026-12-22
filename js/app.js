@@ -11,7 +11,8 @@
   const { EngineClient, DEFAULT_ENDPOINT } = window.ChessEngineClient;
   const Book = window.OpeningBook;
 
-  const VERSION = '5.1.0';
+  const VERSION = '5.1.1';
+  const HINT_MS = 1000, HINT_LINES = 3;   // server analysis behind a hint (see Play.hint)
   CS.VERSION = VERSION;
   CS.R = R;
 
@@ -333,6 +334,7 @@
 
   const Play = {
     g: null, pos: null, ui: null, thinking: false, abort: null, error: null, hintArrow: null, ticker: null, aiTimer: null, flipTimer: null,
+    hinting: false, hinted: null,
 
     load() {
       const g = store.get('cs5.game', null);
@@ -794,24 +796,51 @@
       this.hintArrow = null;
     },
 
+    /**
+     * Show the best move as an arrow. The move that came with the AI's reply is from a short
+     * search (about 0.2 s). Where several moves score almost alike, as in a won position, that
+     * search can rank a clearly weaker one first: after 21...Rf6 it offered Rxe7, a rook for a
+     * bishop, where a longer search puts Re5, Re3 and Rxf6 ahead. A hint is therefore a server
+     * analysis of its own (HINT_MS, HINT_LINES lines), made once per position, and of moves
+     * about as good it prefers one that does not give material back (Commentary.hintMove). The
+     * stored move is the fallback when the server cannot answer.
+     */
     async hint() {
       const g = this.g;
-      if (!g || g.over || g.mode === 'local' || !this.isUserTurn() || this.thinking) return;
+      if (!g || g.over || g.mode === 'local' || !this.isUserTurn() || this.thinking || this.hinting) return;
       const ply = g.ucis.length;
-      let best = g.best[ply];
-      const btn = this.ui && this.ui.root.querySelector('[data-act="hint"]');
-      if (!best) {
+      const key = g.ucis.join(' ');
+      const stale = () => this.g !== g || g.ucis.length !== ply || g.ucis.join(' ') !== key;
+      let best = g.best[ply] || null;
+      if (!(this.hinted && this.hinted.g === g && this.hinted.key === key)) {
+        const btn = this.ui && this.ui.root.querySelector('[data-act="hint"]');
+        this.hinting = true;
         if (btn) btn.disabled = true;
         try {
-          const data = await engine.analyze({ startFen: g.startFen, moves: g.ucis, multiPV: 1, movetime: 700 });
-          if (this.g !== g || g.ucis.length !== ply) return;
-          best = data.bestMove;
-          if (data.eval) g.evals[ply] = data.eval;
-          if (best) g.best[ply] = best;
+          const data = await engine.analyze({ startFen: g.startFen, moves: g.ucis, multiPV: HINT_LINES, movetime: HINT_MS });
+          if (stale()) return;
+          const lines = Array.isArray(data.lines) ? data.lines : [];
+          let pick = null;
+          try { pick = CS.Commentary.hintMove(this.pos, lines); } catch (e) { pick = null; }
+          pick = pick || data.bestMove || null;
+          if (pick) {
+            best = pick;
+            g.best[ply] = best;
+            if (data.eval) g.evals[ply] = data.eval;
+            const line = lines.find((l) => l && Array.isArray(l.pv) && l.pv[0] === best);
+            if (line) g.pv[ply] = line.pv.slice(0, 16);
+            this.hinted = { g, key };
+          }
         } catch (e) {
-          toast(e.message || '힌트를 가져오지 못했습니다.', { tone: 'error' });
-          return;
-        } finally { if (btn) btn.disabled = false; }
+          if (stale()) return;
+          if (!best) {
+            toast(e.message || '힌트를 가져오지 못했습니다.', { tone: 'error' });
+            return;
+          }
+        } finally {
+          this.hinting = false;
+          if (btn) btn.disabled = false;
+        }
       }
       if (!best) return;
       g.hints++;

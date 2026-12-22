@@ -4,7 +4,8 @@
  *
  *   node tests/e2e.js --app=http://127.0.0.1:8080/ --engine=http://localhost:8000/ [--online=URL] [--shots=dir] [--scale=1]
  *
- * Plays a short game vs L1 (coach on: move badges on the board, commentary), takes a hint,
+ * Plays a short game vs L1 (coach on: move badges on the board, commentary), takes a hint (its own
+ * 1 s server analysis, reused in the same position, the stored move without the server),
  * resigns, runs the server game review, turns on engine lines, opens "why I lost" for a known
  * game (losing move, commentary, predicted line played on the board), solves a puzzle, opens a
  * lesson, checks records and settings, then reloads offline to check the service-worker cache.
@@ -121,9 +122,47 @@ async function closeSheet(page) {
   await shot(page, '02-play');
 
   console.log('hint');
+  // A hint is a server analysis of its own (1 s, 3 lines), made once per position (Play.hint);
+  // which of the lines it shows is checked in commentary.test.js (hintMove).
+  const engineBase = ENGINE.replace(/\/+$/, '');
+  const bodyOf = (req) => { try { return JSON.parse(req.postData() || '{}'); } catch (e) { return {}; } };
+  const analyses = [];
+  const onRequest = (req) => {
+    if (req.method() === 'POST' && req.url().startsWith(engineBase) && bodyOf(req).action === 'analyze') analyses.push(bodyOf(req));
+  };
+  page.on('request', onRequest);
+  const arrowShown = () => page.waitForFunction(() => !!CS.Play.hintArrow && document.querySelectorAll('#main .cb-arrows line').length > 0, null, { timeout: 20000 });
+  const clearArrow = () => page.evaluate(() => { CS.Play.hintArrow = null; CS.Play.render(false); });
   await page.locator('#main [data-act="hint"]').click();
-  await page.waitForFunction(() => document.querySelectorAll('#main .cb-arrows line').length > 0, null, { timeout: 20000 });
+  await arrowShown();
   ok(true, 'hint arrow drawn');
+  const hint1 = await page.evaluate(() => { const P = CS.Play, g = P.g; return { arrow: P.hintArrow, best: g.best[g.ucis.length] || null, n: g.ucis.length }; });
+  ok(analyses.length === 1 && analyses[0].movetime === 1000 && analyses[0].multiPV === 3 && (analyses[0].moves || []).length === hint1.n,
+    `the hint is a 1 s, 3-line server analysis of the position (${analyses.length} request(s), ${analyses[0] && analyses[0].multiPV} lines, ${analyses[0] && analyses[0].movetime} ms)`);
+  ok(!!hint1.best && !!hint1.arrow && hint1.arrow.from + hint1.arrow.to === hint1.best.slice(0, 4), `the arrow shows the analysed move (${hint1.best})`);
+  await clearArrow();
+  await page.locator('#main [data-act="hint"]').click();
+  await arrowShown();
+  ok(analyses.length === 1, 'a second hint in the same position reuses that analysis');
+  // Without an answer from the server the move that came with the AI's reply is shown.
+  const stored = await page.evaluate(() => {
+    const P = CS.Play, g = P.g, n = g.ucis.length;
+    const legal = P.pos.moves().map((m) => CS.R.moveToUci(m));
+    const alt = legal.find((u) => u !== g.best[n]) || legal[0];
+    g.best[n] = alt;
+    P.hinted = null;
+    return alt;
+  });
+  await clearArrow();
+  const toEngine = (url) => url.href.startsWith(engineBase);
+  const failAnalyze = (route) => (bodyOf(route.request()).action === 'analyze' ? route.abort('failed') : route.continue());
+  await page.route(toEngine, failAnalyze);
+  await page.locator('#main [data-act="hint"]').click();
+  await arrowShown();
+  const hint2 = await page.evaluate(() => CS.Play.hintArrow);
+  ok(hint2.from + hint2.to === stored.slice(0, 4), `without the server the stored move is shown (${stored})`);
+  await page.unroute(toEngine, failAnalyze);
+  page.off('request', onRequest);
 
   console.log('resign and review');
   await page.locator('#main [data-act="resign"]').click();

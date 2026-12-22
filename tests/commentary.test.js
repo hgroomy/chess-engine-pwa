@@ -149,5 +149,26 @@ ok(CS.lostOffBoard([ev(20), ev(130), null], 'resign', 'w').pct === 62, 'resigned
 ok(CS.lostOffBoard([ev(20), ev(-500)], 'resign', 'w') === null, 'resigned when lost');
 ok(CS.lostOffBoard([ev(20), ev(-130)], 'timeout', 'b').pct === 62 && CS.lostOffBoard([ev(20), ev(130)], 'checkmate', 'w') === null, 'flag fall counts, a mate does not');
 
+// ---- the hint: of moves about as good, one that does not give material back (hintMove)
+// The user's game after 21...Rf6: White is two pieces up and the Re6 is attacked. A short search
+// put 22.Rxe7 Rxe7 (a rook for a bishop) first; Re3 and Rxf6 keep the whole extra material.
+const RF6 = '4r1k1/1pp1b1p1/p3Rrpp/3p4/3P4/2P2NP1/PP1N1P2/R1B3K1 w - - 1 22';
+const line = (cp, pv) => ({ cp, mate: null, depth: 16, pv: pv.split(' ') });
+const RXE7 = 'e6e7 e8e7 f3e5 c7c5', RE3 = 'e6e3 g6g5 d2f1 e8f8', RXF6 = 'e6f6 g7f6 d2f1 c7c6';
+const hintAt = (fen, lines) => C.hintMove(pos(fen), lines);
+ok(hintAt(RF6, [line(710, RXE7), line(705, RE3), line(700, RXF6)]) === 'e6e3', 'hint: Re3 rather than Rxe7, which gives a rook for a bishop');
+ok(hintAt(RF6, [line(710, RXE7), line(705, RXF6), line(700, RE3)]) === 'e6f6', 'hint: Rxf6 rather than Rxe7 (rook for rook)');
+ok(hintAt(RF6, [line(710, RE3), line(705, RXE7), line(700, RXF6)]) === 'e6e3', 'hint: the first line when it keeps the material');
+ok(hintAt(RF6, [line(200, RXE7), line(195, RE3)]) === 'e6e7', 'hint: the first line when the game is not yet won (+2)');
+ok(hintAt(RF6, [line(710, RXE7), line(500, RE3)]) === 'e6e7', 'hint: not a clearly worse move (+7.10 vs +5.00)');
+ok(hintAt(RF6, [{ cp: null, mate: 4, depth: 16, pv: RXE7.split(' ') }, line(705, RE3)]) === 'e6e7', 'hint: a mating line stays first');
+ok(hintAt(RF6, [line(710, RXE7)]) === 'e6e7', 'hint: a single line');
+ok(hintAt(RF6, [{ cp: 900, pv: [] }, line(710, 'a1a8 e8e1'), line(705, RE3)]) === 'e6e3', 'hint: lines without a legal first move are skipped');
+ok(hintAt(RF6, []) === null && hintAt(RF6, [line(700, 'a1a8')]) === null, 'hint: null without a usable line');
+// the same with colours reversed (Black to move, evaluations from White's side)
+const RF6B = 'r1b3k1/pp1n1p2/2p2np1/3p4/3P4/P3rRPP/1PP1B1P1/4R1K1 b - - 1 22';
+ok(hintAt(RF6B, [line(-710, 'e3e2 e1e2 f6e4 c2c4'), line(-705, 'e3e6 g3g4 d7f8 e1f1'), line(-700, 'e3f3 g2f3 d7f8 c2c3')]) === 'e3e6', 'hint for Black: Re6 rather than Rxe2');
+ok(hintAt(RF6B, [line(-200, 'e3e2 e1e2 f6e4 c2c4'), line(-195, 'e3e6 g3g4 d7f8 e1f1')]) === 'e3e2', 'hint for Black: the first line at -2');
+
 console.log(`commentary: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
